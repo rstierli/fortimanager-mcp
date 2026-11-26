@@ -983,21 +983,25 @@ def _diag_client(
     admin_status: int = 1,
     failing: tuple[str, ...] = (),
     vdom: str = "root",
+    hub_vdom: str | None = None,
 ) -> AsyncMock:
-    """Devices with VDOMs: the live state given is that of ``vdom``.
+    """Devices with VDOMs: the live state given is that of ``vdom`` on the
+    spoke and of ``hub_vdom`` (default ``vdom``) on the hub.
 
     A read that names another VDOM, or none, is answered as by a VDOM that
     holds neither the tunnel nor its underlay.
     """
 
     async def proxy(action: str, resource: str, target: list[str], data=None):
-        live = hub if hub is not None and "datacenter" in target[0] else spoke
+        on_hub = hub is not None and "datacenter" in target[0]
+        live = hub if on_hub else spoke
         path, _, query = resource.partition("?")
         key = path.removeprefix("/api/v2/monitor/")
         if key in failing:
             raise RuntimeError("proxy timeout")
         asked = parse_qs(query).get("vdom", [None])[0]
-        return _envelope(live[key] if asked == vdom else _NOTHING_THERE[key])
+        holds = (hub_vdom or vdom) if on_hub else vdom
+        return _envelope(live[key] if asked == holds else _NOTHING_THERE[key])
 
     client = AsyncMock()
     client.get_device_ipsec_phase1_interface = AsyncMock(return_value=_SPOKE_GW)
@@ -1215,4 +1219,80 @@ class TestDiagnoseIpsecTunnel:
         result = await _diagnose(client, vdom="root&scope=global")
         assert result["error_code"] == "validation_error"
         client.get_device_ipsec_phase1_interface.assert_not_called()
+        client.proxy_call.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_hub_is_read_in_hub_vdom(self) -> None:
+        """A hub whose dial-up gateways sit in another VDOM than the spoke's
+        tunnel (#142 review). Config and live reads on the hub use hub_vdom;
+        the spoke stays in vdom."""
+        hub_live = {
+            "system/interface": {"port2": {"link": True, "ip": "203.0.113.1"}},
+            "vpn/ipsec": [
+                {
+                    "name": "VPN2_0",
+                    "parent": "VPN2",
+                    "rgwy": "192.0.2.10",
+                    "proxyid": [{"p2name": "VPN2", "status": "up"}],
+                }
+            ],
+        }
+        client = _diag_client(_live(), hub=hub_live, vdom="customerA", hub_vdom="transit")
+        result = await _diagnose(
+            client, vdom="customerA", hub_device="datacenter", hub_vdom="transit"
+        )
+
+        assert result["verdict"] == "healthy"
+        hub = result["evidence"]["hub"]
+        assert hub["underlay_link"] is True
+        assert hub["instances_up"] == 1
+        client.list_device_ipsec_phase1_interfaces.assert_awaited_once_with(
+            device="datacenter", vdom="transit"
+        )
+        by_device = [
+            (c.kwargs["target"][0], c.kwargs["resource"]) for c in client.proxy_call.call_args_list
+        ]
+        assert [r for t, r in by_device if "datacenter" in t] == [
+            "/api/v2/monitor/system/interface?vdom=transit",
+            "/api/v2/monitor/vpn/ipsec?vdom=transit",
+        ]
+        assert all(r.endswith("vdom=customerA") for t, r in by_device if "branch2" in t)
+
+    @pytest.mark.asyncio
+    async def test_without_hub_vdom_the_hub_is_read_in_vdom(self) -> None:
+        client = _diag_client(_live(), vdom="customerA")
+        await _diagnose(client, vdom="customerA", hub_device="datacenter")
+
+        client.list_device_ipsec_phase1_interfaces.assert_awaited_once_with(
+            device="datacenter", vdom="customerA"
+        )
+
+    @pytest.mark.parametrize("hub_vdom", ["root&scope=global", "../x"])
+    @pytest.mark.asyncio
+    async def test_a_bad_hub_vdom_is_refused_before_any_read(self, hub_vdom: str) -> None:
+        client = _diag_client(_live())
+        result = await _diagnose(client, hub_device="datacenter", hub_vdom=hub_vdom)
+
+        assert result["error_code"] == "validation_error"
+        client.get_device_ipsec_phase1_interface.assert_not_called()
+        client.proxy_call.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_bracketed_hub_device_points_at_hub_vdom(self) -> None:
+        """vdom would move the spoke's reads; the hub's VDOM is hub_vdom."""
+        client = _diag_client(_live())
+        result = await _diagnose(client, hub_device="datacenter[transit]")
+
+        assert result["error_code"] == "validation_error"
+        assert result["error"].endswith("pass the VDOM as hub_vdom.")
+        client.proxy_call.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_hub_vdom_without_hub_device_is_refused(self) -> None:
+        """It would change nothing, and the caller would not be told."""
+        client = _diag_client(_live())
+        result = await _diagnose(client, hub_vdom="transit")
+
+        assert result["error_code"] == "validation_error"
+        assert "hub_device" in result["error"]
         client.proxy_call.assert_not_called()
