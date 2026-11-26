@@ -585,6 +585,23 @@ def validate_device_name(device: str) -> str:
     return device
 
 
+def validate_proxy_device_name(device: str) -> str:
+    """Validate a device name that becomes a ``/sys/proxy/json`` target.
+
+    As validate_device_name, without the ``[vdom]`` suffix. A proxy target
+    names a device or a group only: ``name[root]`` selects no VDOM, and
+    FortiManager 8.0.2 answered it with -11 "No permission for the resource"
+    (measured by the maintainer on #142). The VDOM goes into the proxied
+    resource as ``?vdom=``, which every proxy tool sends from its ``vdom``.
+    """
+    if isinstance(device, str) and "[" in device:
+        raise ValidationError(
+            f"Invalid device name '{device.strip()}' for a read through the device "
+            "proxy: name the device alone and pass the VDOM as vdom."
+        )
+    return validate_device_name(device)
+
+
 def validate_device_dict_list(devices: Any) -> list[dict[str, Any]]:
     """Check a bulk device-ADD argument really is a list of dicts.
 

@@ -30,6 +30,7 @@ from fortimanager_mcp.utils.validation import (
     validate_install_scope,
     validate_limit,
     validate_object_name,
+    validate_proxy_device_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -663,7 +664,7 @@ async def get_device_sdwan_monitor(
 
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         vdom = validate_object_name(vdom, "VDOM") if vdom else None
         target = [f"/adom/{adom}/device/{device}"]
         members = await client.proxy_call(
@@ -823,7 +824,7 @@ async def get_device_bgp_status(
 
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         vdom = validate_object_name(vdom, "VDOM") if vdom else None
     except Exception as e:
         msg, code = client_safe_error(e)
@@ -1168,11 +1169,11 @@ async def diagnose_ipsec_tunnel(
 
     try:
         adom = validate_adom(adom or get_default_adom())
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         tunnel = validate_object_name(tunnel, "phase1-interface")
         vdom = validate_object_name(vdom, "VDOM")
         if hub_device is not None:
-            hub_device = validate_device_name(hub_device)
+            hub_device = validate_proxy_device_name(hub_device)
 
         try:
             gateway = await client.get_device_ipsec_phase1_interface(

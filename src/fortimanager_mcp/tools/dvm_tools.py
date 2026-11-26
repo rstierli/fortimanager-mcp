@@ -38,6 +38,7 @@ from fortimanager_mcp.utils.validation import (
     validate_device_serial,
     validate_object_name,
     validate_package_name,
+    validate_proxy_device_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -1902,7 +1903,7 @@ async def get_device_realtime_status(
     """
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         vdom = validate_object_name(vdom, "VDOM") if vdom else None
         client = _get_client()
 
@@ -1958,7 +1959,7 @@ async def get_device_interfaces(
     """
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         vdom = validate_object_name(vdom, "VDOM") if vdom else None
         client = _get_client()
 
@@ -2207,7 +2208,7 @@ async def get_device_client_location(
 
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         vdom = validate_object_name(vdom, "VDOM") if vdom else None
         raw = await client.proxy_call(
             action="get",
