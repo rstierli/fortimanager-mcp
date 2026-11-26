@@ -32,7 +32,7 @@ from fortimanager_mcp.utils.validation import (
     validate_device_name,
     validate_interface_name,
     validate_ipv4_address,
-    validate_object_name,
+    validate_vdom_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,7 +179,7 @@ async def policy_lookup(
                 f"device '{device}' carries a [vdom] suffix, which a proxy target "
                 "cannot express. Pass the device name alone and the VDOM as vdom."
             )
-        vdom = validate_object_name(vdom, "VDOM") if vdom else None
+        vdom = validate_vdom_name(vdom) if vdom else None
         dest = validate_ipv4_address(dest)
         if protocol not in _KNOWN_PROTOCOLS:
             raise ValidationError(
