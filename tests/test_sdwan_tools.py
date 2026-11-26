@@ -1165,7 +1165,7 @@ class TestDiagnoseIpsecTunnel:
         assert result["verdict"] == "healthy"
         assert result["unverified"] == []
         assert [c.kwargs["resource"] for c in client.proxy_call.call_args_list] == [
-            "/api/v2/monitor/system/interface?vdom=customerA",
+            "/api/v2/monitor/system/interface?include_vlan=true&vdom=customerA",
             "/api/v2/monitor/vpn/ipsec?vdom=customerA",
             "/api/v2/monitor/virtual-wan/members?vdom=customerA",
             "/api/v2/monitor/virtual-wan/health-check?vdom=customerA",
@@ -1179,7 +1179,7 @@ class TestDiagnoseIpsecTunnel:
         await _diagnose(client)
 
         assert [c.kwargs["resource"] for c in client.proxy_call.call_args_list] == [
-            "/api/v2/monitor/system/interface?vdom=root",
+            "/api/v2/monitor/system/interface?include_vlan=true&vdom=root",
             "/api/v2/monitor/vpn/ipsec?vdom=root",
             "/api/v2/monitor/virtual-wan/members?vdom=root",
             "/api/v2/monitor/virtual-wan/health-check?vdom=root",
@@ -1209,7 +1209,7 @@ class TestDiagnoseIpsecTunnel:
             for c in client.proxy_call.call_args_list
             if "datacenter" in c.kwargs["target"][0]
         ] == [
-            "/api/v2/monitor/system/interface?vdom=customerA",
+            "/api/v2/monitor/system/interface?include_vlan=true&vdom=customerA",
             "/api/v2/monitor/vpn/ipsec?vdom=customerA",
         ]
 
@@ -1253,7 +1253,7 @@ class TestDiagnoseIpsecTunnel:
             (c.kwargs["target"][0], c.kwargs["resource"]) for c in client.proxy_call.call_args_list
         ]
         assert [r for t, r in by_device if "datacenter" in t] == [
-            "/api/v2/monitor/system/interface?vdom=transit",
+            "/api/v2/monitor/system/interface?include_vlan=true&vdom=transit",
             "/api/v2/monitor/vpn/ipsec?vdom=transit",
         ]
         assert all(r.endswith("vdom=customerA") for t, r in by_device if "branch2" in t)
@@ -1296,3 +1296,45 @@ class TestDiagnoseIpsecTunnel:
         assert result["error_code"] == "validation_error"
         assert "hub_device" in result["error"]
         client.proxy_call.assert_not_called()
+
+    @staticmethod
+    def _vlans_only_with_include_vlan(client: AsyncMock) -> AsyncMock:
+        """The monitor lists a VLAN interface only with include_vlan=true, as
+        FortiOS does (#142 review, point 4). Here the underlay port2 stands
+        for such a VLAN interface."""
+        answer = client.proxy_call.side_effect
+
+        async def proxy(action: str, resource: str, target: list[str], data=None):
+            path, _, query = resource.partition("?")
+            if path.endswith("/system/interface") and "include_vlan=true" not in query:
+                return _envelope({})
+            return await answer(action=action, resource=resource, target=target, data=data)
+
+        client.proxy_call.side_effect = proxy
+        return client
+
+    @pytest.mark.asyncio
+    async def test_a_vlan_underlay_without_link_is_underlay_link_down(self) -> None:
+        """Without include_vlan the underlay was missing from the interface
+        list, so its lost link went unseen and the verdict was tunnel_down."""
+        client = self._vlans_only_with_include_vlan(
+            _diag_client(_live(link=False, tunnel_up=False, hc_status="down"))
+        )
+        result = await _diagnose(client)
+
+        assert result["verdict"] == "underlay_link_down"
+        assert result["evidence"]["underlay"]["link"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_vlan_underlay_on_the_hub_without_link_is_seen(self) -> None:
+        hub_live = {
+            "system/interface": {"port2": {"link": False, "ip": "203.0.113.1"}},
+            "vpn/ipsec": [],
+        }
+        client = self._vlans_only_with_include_vlan(
+            _diag_client(_live(tunnel_up=False), hub=hub_live)
+        )
+        result = await _diagnose(client, hub_device="datacenter")
+
+        assert result["verdict"] == "hub_underlay_link_down"
+        assert result["evidence"]["hub"]["underlay_link"] is False

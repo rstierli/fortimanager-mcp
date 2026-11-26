@@ -1006,7 +1006,9 @@ async def _hub_side(
     hub_underlay = _first(match.get("interface"))
     hub_info.update({"tunnel": hub_tunnel, "underlay": hub_underlay})
 
-    interfaces, err = await _live_get(client, adom, hub, "/api/v2/monitor/system/interface", vdom)
+    interfaces, err = await _live_get(
+        client, adom, hub, "/api/v2/monitor/system/interface?include_vlan=true", vdom
+    )
     if err:
         unverified.append(f"hub interface status: {err}")
     elif isinstance(interfaces, dict) and isinstance(interfaces.get(hub_underlay), dict):
@@ -1217,9 +1219,11 @@ async def diagnose_ipsec_tunnel(
 
     # The live reads name the VDOM the gateway was read from. Unnamed, the
     # device answers for a VDOM of its own choice, and a tunnel that lives in
-    # another one reads as absent, which is the tunnel_down verdict.
+    # another one reads as absent, which is the tunnel_down verdict. Without
+    # include_vlan the monitor leaves VLAN interfaces out, and a VLAN
+    # underlay's link goes unseen.
     interfaces, err = await _live_get(
-        client, adom, device, "/api/v2/monitor/system/interface", vdom
+        client, adom, device, "/api/v2/monitor/system/interface?include_vlan=true", vdom
     )
     if err:
         unverified.append(f"interface status: {err}")

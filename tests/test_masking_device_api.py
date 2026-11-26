@@ -190,7 +190,9 @@ class TestIpsecDiagnosis:
             "network-id": 1,
         }
         live = {
-            "system/interface?vdom=root": {"port2": {"link": True, "ip": UNDERLAY_IP}},
+            "system/interface?include_vlan=true&vdom=root": {
+                "port2": {"link": True, "ip": UNDERLAY_IP}
+            },
             "vpn/ipsec?vdom=root": [
                 {"name": "HUB1-VPN1", "rgwy": REMOTE_GW, "proxyid": [{"status": "down"}]}
             ],
@@ -208,6 +210,11 @@ class TestIpsecDiagnosis:
                 device="branch1", tunnel="HUB1-VPN1", adom="demo"
             )
         assert result["verdict"] == "tunnel_down"
+        # Both addresses are in the answer before masking: a fake keyed by a
+        # resource the tool no longer sends would leave one out, and the
+        # check below would pass on nothing.
+        assert result["evidence"]["underlay"]["ip"] == UNDERLAY_IP
+        assert result["unverified"] == []
 
         out = _text(masker.mask_tool_result(result, "diagnose_ipsec_tunnel"))
         for value in (REMOTE_GW, UNDERLAY_IP):
