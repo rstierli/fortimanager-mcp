@@ -24,6 +24,7 @@ from fortimanager_mcp.tools.device_insight_summary import (
     topology_mermaid,
 )
 from fortimanager_mcp.tools.device_read_summary import summarize_ipsec_tunnels
+from fortimanager_mcp.tools.device_status_summary import decode_device_status
 from fortimanager_mcp.utils.config import get_default_adom
 from fortimanager_mcp.utils.errors import client_safe_error
 from fortimanager_mcp.utils.validation import validate_adom, validate_device_name
@@ -61,7 +62,9 @@ async def _proxy_results(resource: str, adom: str, device: str) -> tuple[Any, di
 
 async def _device_record(adom: str, device: str) -> dict[str, Any]:
     record = await _get_client().get(f"/dvmdb/adom/{adom}/device/{device}", fields=_DEVICE_FIELDS)
-    return record if isinstance(record, dict) else {}
+    if not isinstance(record, dict):
+        return {}
+    return decode_device_status(record)
 
 
 @mcp.tool()

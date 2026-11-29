@@ -215,13 +215,19 @@ def evaluate_alerts(
     findings: list[dict[str, Any]] = []
 
     record = device_record or {}
-    conn = _CONN_STATUS.get(record.get("conn_status"))
+    conn_raw = record.get("conn_status")
+    conn = _CONN_STATUS.get(conn_raw)
+    if conn is None and isinstance(conn_raw, str):
+        conn = conn_raw.lower()
     if conn == "down":
         findings.append(
             _finding("high", "connectivity", "Firewall is disconnected from FortiManager",
                      "FortiManager reports the management connection as down.")
         )
-    conf = _CONF_STATUS.get(record.get("conf_status"))
+    conf_raw = record.get("conf_status")
+    conf = _CONF_STATUS.get(conf_raw)
+    if conf is None and isinstance(conf_raw, str):
+        conf = conf_raw.lower()
     if conf == "out_of_sync":
         findings.append(
             _finding("medium", "sync", "Firewall configuration is out of sync",

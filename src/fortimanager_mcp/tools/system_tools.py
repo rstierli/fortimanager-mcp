@@ -8,6 +8,7 @@ from typing import Any
 
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
+from fortimanager_mcp.tools.device_status_summary import decode_device_status
 from fortimanager_mcp.utils.adom_locks import record_lock, record_unlock
 from fortimanager_mcp.utils.config import get_default_adom, get_settings
 from fortimanager_mcp.utils.errors import client_safe_error
@@ -235,10 +236,13 @@ async def list_devices(
         adom = validate_adom(adom)
         client = _get_client()
         devices = await client.list_devices(adom, fields=fields)
+        decoded = [
+            decode_device_status(d) if isinstance(d, dict) else d for d in devices
+        ]
         return {
             "status": "success",
-            "count": len(devices),
-            "devices": strip_device_credentials(devices),
+            "count": len(decoded),
+            "devices": strip_device_credentials(decoded),
         }
     except Exception as e:
         logger.error(f"Failed to list devices in ADOM {adom}: {e}")
@@ -277,6 +281,8 @@ async def get_device(
         client = _get_client()
         loadsub = 1 if include_details else 0
         device = await client.get_device(name, adom, loadsub=loadsub)
+        if isinstance(device, dict):
+            device = decode_device_status(device)
         return {
             "status": "success",
             "device": strip_device_credentials(device),

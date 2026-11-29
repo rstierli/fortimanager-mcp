@@ -10,6 +10,9 @@ from typing import Any
 
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
+from fortimanager_mcp.tools.device_status_summary import (
+    decode_device_status as _decode_status,
+)
 from fortimanager_mcp.utils.config import get_default_adom, get_default_device
 from fortimanager_mcp.utils.errors import client_safe_error
 from fortimanager_mcp.utils.responses import (
@@ -34,34 +37,6 @@ def _get_client() -> FortiManagerClient:
     if not client:
         raise RuntimeError("FortiManager client not initialized")
     return client
-
-
-# Status code mappings
-CONN_STATUS = {0: "unknown", 1: "up", 2: "down"}
-CONF_STATUS = {0: "unknown", 1: "in_sync", 2: "out_of_sync"}
-DB_STATUS = {0: "unknown", 1: "no_changes", 2: "modified"}
-DEV_STATUS = {
-    0: "none",
-    1: "unknown",
-    2: "checkedin",
-    3: "in_progress",
-    4: "installed",
-    5: "aborted",
-}
-
-
-def _decode_status(device: dict[str, Any]) -> dict[str, Any]:
-    """Decode numeric status values to human-readable strings."""
-    result = dict(device)
-    if "conn_status" in result:
-        result["conn_status_str"] = CONN_STATUS.get(result["conn_status"], "unknown")
-    if "conf_status" in result:
-        result["conf_status_str"] = CONF_STATUS.get(result["conf_status"], "unknown")
-    if "db_status" in result:
-        result["db_status_str"] = DB_STATUS.get(result["db_status"], "unknown")
-    if "dev_status" in result:
-        result["dev_status_str"] = DEV_STATUS.get(result["dev_status"], "unknown")
-    return result
 
 
 # =============================================================================

@@ -121,6 +121,16 @@ def test_alerts_flag_lab_conditions_and_sort_by_severity():
     assert alert_counts(findings)["high"] == 2
 
 
+def test_alerts_accept_decoded_status_strings():
+    """NCP-4401: device records may arrive with words instead of ints."""
+    findings = evaluate_alerts(
+        device_record={"conn_status": "down", "conf_status": "out_of_sync"},
+    )
+    titles = [item["title"] for item in findings]
+    assert "Firewall is disconnected from FortiManager" in titles
+    assert "Firewall configuration is out of sync" in titles
+
+
 def test_healthy_device_has_no_alerts():
     findings = evaluate_alerts(
         device_record={"conn_status": 1, "conf_status": 1},
