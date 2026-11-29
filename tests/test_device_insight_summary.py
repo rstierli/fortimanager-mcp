@@ -117,6 +117,8 @@ def test_alerts_flag_lab_conditions_and_sort_by_severity():
     assert not any("IPS detections" in title for title in titles)
     license_alert = next(item for item in findings if item["category"] == "license")
     assert "2023-04-24" in license_alert["detail"]
+    assert license_alert["expired_on"] == "2023-04-24"
+    assert license_alert["services"] == ["antivirus", "ips"]
     assert "sms" not in license_alert["detail"]
     assert "2 FortiGuard services expired" in license_alert["title"]
     assert alert_counts(findings)["high"] == 2
@@ -128,6 +130,8 @@ def test_single_expired_license_uses_singular():
     )
     license_alert = next(item for item in findings if item["category"] == "license")
     assert license_alert["title"] == "1 FortiGuard service expired"
+    assert license_alert["expired_on"] == "2023-04-24"
+    assert license_alert["services"] == ["antivirus"]
 
 
 def test_alerts_accept_decoded_status_strings():

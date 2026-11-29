@@ -194,8 +194,16 @@ def _date(epoch: Any) -> str | None:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def _finding(severity: str, category: str, title: str, detail: str) -> dict[str, Any]:
-    return {"severity": severity, "category": category, "title": title, "detail": detail}
+def _finding(
+    severity: str,
+    category: str,
+    title: str,
+    detail: str,
+    **extra: Any,
+) -> dict[str, Any]:
+    row = {"severity": severity, "category": category, "title": title, "detail": detail}
+    row.update(extra)
+    return row
 
 
 def evaluate_alerts(
@@ -297,12 +305,16 @@ def evaluate_alerts(
         n = len(names)
         label = "service" if n == 1 else "services"
         services = sorted(names)
+        # expired_on is a structured field so the model copies the date
+        # instead of rewriting it in a free-text summary (NCP-4407).
         findings.append(
             _finding(
                 "medium",
                 "license",
                 f"{n} FortiGuard {label} expired",
                 f"Expired {when}: {', '.join(services)}.",
+                expired_on=when if when != "unknown date" else None,
+                services=services,
             )
         )
 
