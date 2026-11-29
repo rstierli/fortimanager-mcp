@@ -21,6 +21,7 @@ from fortimanager_mcp.utils.errors import (
     ConnectionError,
     FortiManagerMCPError,
     ResourceNotFoundError,
+    ValidationError,
     parse_fmg_error,
 )
 from fortimanager_mcp.utils.errors import (
@@ -1927,7 +1928,16 @@ class FortiManagerClient:
 
         ``confirm`` and ``filter`` are siblings of the url; as keyword
         arguments pyFMG would nest them under ``data``.
+
+        An empty list is refused. FortiManager 8.0.2 answered
+        ``["policyid", "in"]`` with OK and deleted nothing, but the same
+        request without a filter purges the package, so nothing here may
+        depend on how an empty filter is read.
         """
+        if not policyids or not all(
+            isinstance(p, int) and not isinstance(p, bool) for p in policyids
+        ):
+            raise ValidationError("policyids must be a non-empty list of integers")
         return await self._flat_request(
             "delete",
             f"/pm/config/adom/{adom}/pkg/{pkg}/firewall/policy",

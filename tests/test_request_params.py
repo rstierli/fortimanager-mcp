@@ -14,6 +14,7 @@ import pytest
 from pyFMG.fortimgr import FortiManager
 
 from fortimanager_mcp.api.client import FortiManagerClient
+from fortimanager_mcp.utils.errors import ValidationError
 
 
 @pytest.fixture
@@ -87,6 +88,20 @@ class TestProxyCall:
 
 
 class TestDeleteFirewallPolicies:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policyids", [[], [True], ["3"], [3, None]])
+    async def test_an_empty_or_non_integer_list_is_refused_before_sending(
+        self,
+        mock_client: FortiManagerClient,
+        sent: list[tuple[str, list[dict[str, Any]]]],
+        policyids: list[Any],
+    ) -> None:
+        """Without a filter this request purges the package."""
+        with pytest.raises(ValidationError):
+            await mock_client.delete_firewall_policies("root", "default", policyids)
+
+        assert sent == []
+
     @pytest.mark.asyncio
     async def test_filter_and_confirm_are_sent_beside_the_url(
         self, mock_client: FortiManagerClient, sent: list[tuple[str, list[dict[str, Any]]]]
