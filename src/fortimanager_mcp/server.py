@@ -172,6 +172,30 @@ def register_dynamic_tools(mcp_server: FastMCP) -> None:
                     "get_device_overview",
                     "One-call FortiGate details: identity, health, HA, interface up/down counts",
                 ),
+                (
+                    "get_device_routes",
+                    "Live IPv4 routes and configured static routes, with inactive flags",
+                ),
+                (
+                    "get_policy_hit_counters",
+                    "Current policy hit, packet, byte, and session counts with rule names",
+                ),
+                (
+                    "get_device_ipsec_tunnel_status",
+                    "Live IPsec tunnel up or down, not saved phase-1",
+                ),
+                (
+                    "compare_package_with_device",
+                    "Compare a policy package with the live firewall by rule name",
+                ),
+                (
+                    "get_device_topology",
+                    "LLDP neighbors, gateways, and IPsec peers for one FortiGate",
+                ),
+                (
+                    "get_device_alerts",
+                    "Health findings computed from live firewall data",
+                ),
             ],
             "device_config": [
                 ("create_device_interface", "Create VLAN subinterface in device DB"),
