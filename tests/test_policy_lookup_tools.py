@@ -168,19 +168,6 @@ class TestPolicyLookup:
         assert "package" not in result["query"]
 
     @pytest.mark.asyncio
-    async def test_vdom_bracket_suffix_accepted(self) -> None:
-        client = _client(MOCK_NO_MATCH)
-        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
-            result = await policy_lookup_tools.policy_lookup(
-                adom="root",
-                device="FGT-HQ[vdom2]",
-                protocol=6,
-                dest="8.8.8.8",
-            )
-        assert result["status"] == "success"
-        assert result["device"] == "FGT-HQ[vdom2]"
-
-    @pytest.mark.asyncio
     async def test_not_connected(self) -> None:
         with patch.object(policy_lookup_tools, "get_fmg_client", return_value=None):
             result = await policy_lookup_tools.policy_lookup(
@@ -376,3 +363,98 @@ class TestIcmpV6IsUnanswerable:
             )
         assert result["status"] == "error"
         assert "Invalid protocol" in result["message"]
+
+
+class TestPolicyLookupVdom:
+    """A proxy target names a device, never a VDOM (#139 item 1): the VDOM
+    goes into the query, as the five live readers send it."""
+
+    @pytest.mark.asyncio
+    async def test_the_vdom_is_sent_in_the_query(self) -> None:
+        client = _client(MOCK_NO_MATCH)
+        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
+            result = await policy_lookup_tools.policy_lookup(
+                adom="DEMO",
+                device="branch1_fgt",
+                srcintf="vl_lan",
+                protocol=6,
+                dest="8.8.8.8",
+                vdom="customerA",
+            )
+
+        assert result["status"] == "success"
+        call_kwargs = client.proxy_call.call_args.kwargs
+        assert call_kwargs["resource"].endswith("&vdom=customerA")
+        assert call_kwargs["target"] == ["/adom/DEMO/device/branch1_fgt"]
+
+    @pytest.mark.asyncio
+    async def test_without_a_vdom_the_request_names_none(self) -> None:
+        client = _client(MOCK_NO_MATCH)
+        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
+            await policy_lookup_tools.policy_lookup(
+                adom="DEMO", device="branch1_fgt", srcintf="vl_lan", protocol=6, dest="8.8.8.8"
+            )
+
+        assert "vdom=" not in client.proxy_call.call_args.kwargs["resource"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("device", "vdom"), [("branch1_fgt[root]", None), ("branch1_fgt", "root&x=y")]
+    )
+    async def test_a_bracket_suffix_or_a_bad_vdom_is_refused_before_any_call(
+        self, device: str, vdom: str | None
+    ) -> None:
+        client = _client(MOCK_NO_MATCH)
+        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
+            result = await policy_lookup_tools.policy_lookup(
+                adom="DEMO",
+                device=device,
+                srcintf="vl_lan",
+                protocol=6,
+                dest="8.8.8.8",
+                vdom=vdom,
+            )
+
+        assert result["status"] == "error"
+        client.proxy_call.assert_not_called()
+
+
+class TestALookupTheDeviceRefusesWith424:
+    """FortiOS 7.6.7 answers a lookup without srcintf or sourceip with a bare
+    HTTP 424 (measured on a FortiGate-120G); the error says what was left out."""
+
+    MOCK_424 = [
+        {
+            "response": {"http_status": 424, "status": "error", "error": -6},
+            "status": {"code": 0, "message": "OK"},
+            "target": "branch1_fgt",
+        }
+    ]
+
+    @pytest.mark.asyncio
+    async def test_the_error_names_the_missing_sourceip(self) -> None:
+        client = _client(self.MOCK_424)
+        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
+            result = await policy_lookup_tools.policy_lookup(
+                adom="DEMO", device="branch1_fgt", srcintf="vl_lan", protocol=6, dest="8.8.8.8"
+            )
+
+        assert result["error_code"] == "device_proxy_error"
+        assert "without sourceip" in result["message"]
+        assert "without sourceip," in result["message"]
+
+    @pytest.mark.asyncio
+    async def test_no_hint_when_both_were_sent(self) -> None:
+        client = _client(self.MOCK_424)
+        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
+            result = await policy_lookup_tools.policy_lookup(
+                adom="DEMO",
+                device="branch1_fgt",
+                srcintf="vl_lan",
+                sourceip="192.0.2.1",
+                protocol=6,
+                dest="8.8.8.8",
+            )
+
+        assert result["error_code"] == "device_proxy_error"
+        assert "without" not in result["message"]
