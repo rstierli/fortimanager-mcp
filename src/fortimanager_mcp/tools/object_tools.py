@@ -221,6 +221,29 @@ async def get_address(
         return {"status": "error", "message": msg, "error_code": code}
 
 
+def _subnet_value(subnet: str) -> list[str]:
+    """An ipmask subnet, validated, as FortiManager stores it: [address, netmask].
+
+    Accepts CIDR (``192.0.2.0/24``), address and netmask
+    (``192.0.2.0 255.255.255.0``) or a bare address, which is a single host.
+    Create and update share it, so the two cannot accept different forms.
+    """
+    if "/" in subnet or " " in subnet:
+        subnet = validate_ipv4_subnet(subnet)
+    else:
+        subnet = validate_ipv4_address(subnet)
+    if "/" in subnet:
+        ip, prefix = subnet.split("/")
+        prefix_int = int(prefix)
+        netmask = ".".join(
+            [str((0xFFFFFFFF << (32 - prefix_int) >> i) & 0xFF) for i in [24, 16, 8, 0]]
+        )
+        return [ip, netmask]
+    if " " in subnet:
+        return subnet.split()
+    return [subnet, "255.255.255.255"]
+
+
 @mcp.tool()
 async def create_address_subnet(
     adom: str,
@@ -253,26 +276,8 @@ async def create_address_subnet(
     try:
         adom = validate_adom(adom)
         name = validate_object_name(name, "address")
-        if "/" in subnet or " " in subnet:
-            subnet = validate_ipv4_subnet(subnet)
-        else:
-            subnet = validate_ipv4_address(subnet)
+        subnet_value = _subnet_value(subnet)
         client = _get_client()
-
-        # Parse subnet - handle both CIDR and space-separated formats
-        if "/" in subnet:
-            ip, prefix = subnet.split("/")
-            # Convert CIDR to netmask
-            prefix_int = int(prefix)
-            netmask = ".".join(
-                [str((0xFFFFFFFF << (32 - prefix_int) >> i) & 0xFF) for i in [24, 16, 8, 0]]
-            )
-            subnet_value = [ip, netmask]
-        elif " " in subnet:
-            subnet_value = subnet.split()
-        else:
-            # Assume single host
-            subnet_value = [subnet, "255.255.255.255"]
 
         address: dict[str, Any] = {
             "name": name,
@@ -489,7 +494,8 @@ async def update_address(
         adom: ADOM name
         name: Current address name
         new_name: New name (optional)
-        subnet: New subnet for ipmask type (optional)
+        subnet: New subnet for ipmask type, in the forms create_address_subnet
+            takes; a bare IP is a host (optional)
         fqdn: New FQDN for fqdn type (optional)
         comment: New comment (optional)
 
@@ -510,17 +516,10 @@ async def update_address(
         if new_name:
             data["name"] = new_name
         if subnet:
-            if "/" in subnet:
-                ip, prefix = subnet.split("/")
-                prefix_int = int(prefix)
-                netmask = ".".join(
-                    [str((0xFFFFFFFF << (32 - prefix_int) >> i) & 0xFF) for i in [24, 16, 8, 0]]
-                )
-                data["subnet"] = [ip, netmask]
-            else:
-                data["subnet"] = subnet.split()
+            # Checked and sent as create_address_subnet does.
+            data["subnet"] = _subnet_value(subnet)
         if fqdn:
-            data["fqdn"] = fqdn
+            data["fqdn"] = validate_fqdn(fqdn)
         if comment is not None:
             data["comment"] = comment
 
