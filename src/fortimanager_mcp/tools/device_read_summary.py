@@ -3,6 +3,7 @@
 These keep chat payloads small. They do not call FortiManager.
 """
 
+import ipaddress
 from typing import Any
 
 # Compared after rules are paired by name. policyid is kept on each row for
@@ -46,6 +47,30 @@ def _token(value: Any, mapping: dict[Any, str]) -> str | None:
     return mapping.get(text, text)
 
 
+def _normalize_destination(value: Any) -> str | None:
+    """Normalize a destination to CIDR text for comparing live vs configured routes."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            return str(ipaddress.IPv4Network(f"{value[0]}/{value[1]}", strict=False))
+        except (ValueError, TypeError):
+            return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if " " in text and "/" not in text:
+        ip, mask = text.split(None, 1)
+        try:
+            return str(ipaddress.IPv4Network(f"{ip}/{mask}", strict=False))
+        except (ValueError, TypeError):
+            return text
+    try:
+        return str(ipaddress.IPv4Network(text, strict=False))
+    except (ValueError, TypeError):
+        return text
+
+
 def summarize_routes(results: Any) -> list[dict[str, Any]]:
     """Live IPv4 routes from the FortiGate router monitor."""
     if not isinstance(results, list):
@@ -54,10 +79,11 @@ def summarize_routes(results: Any) -> list[dict[str, Any]]:
     for route in results:
         if not isinstance(route, dict):
             continue
+        destination = _normalize_destination(route.get("ip_mask")) or route.get("ip_mask")
         rows.append(
             {
                 "type": route.get("type"),
-                "destination": route.get("ip_mask"),
+                "destination": destination,
                 "gateway": route.get("gateway"),
                 "interface": route.get("interface"),
                 "distance": route.get("distance"),
@@ -76,9 +102,10 @@ def summarize_static_routes(results: Any) -> list[dict[str, Any]]:
     for route in results:
         if not isinstance(route, dict):
             continue
+        destination = _normalize_destination(route.get("dst")) or route.get("dst")
         rows.append(
             {
-                "destination": route.get("dst"),
+                "destination": destination,
                 "gateway": route.get("gateway"),
                 "interface": route.get("device"),
                 "distance": route.get("distance"),
@@ -86,6 +113,36 @@ def summarize_static_routes(results: Any) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def mark_static_route_activity(
+    static_routes: list[dict[str, Any]],
+    live_routes: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mark each configured static route active/inactive against the live table.
+
+    NCP-4410: enabled statics that are missing from the live table (e.g. via a
+    down IPsec tunnel) must not be described as live.
+    """
+    live_destinations = {
+        dest
+        for route in live_routes
+        if (dest := _normalize_destination(route.get("destination"))) is not None
+    }
+    annotated: list[dict[str, Any]] = []
+    inactive: list[dict[str, Any]] = []
+    for route in static_routes:
+        dest = _normalize_destination(route.get("destination"))
+        active = dest is not None and dest in live_destinations
+        row = {**route, "active": active}
+        if route.get("status") == "enable" and not active:
+            row["note"] = (
+                "Configured but not in the live routing table "
+                "(for example, tunnel down)."
+            )
+            inactive.append(row)
+        annotated.append(row)
+    return annotated, inactive
 
 
 def _policy_names_by_id(policies: Any) -> dict[Any, str | None]:

@@ -2,6 +2,7 @@
 
 from fortimanager_mcp.tools.device_read_summary import (
     compare_policies,
+    mark_static_route_activity,
     summarize_hit_counters,
     summarize_ipsec_tunnels,
     summarize_routes,
@@ -27,6 +28,65 @@ def test_static_routes_use_the_device_field_as_interface():
     )
     assert rows[0]["interface"] == "wan1"
     assert rows[0]["status"] == "enable"
+    assert rows[0]["destination"] == "10.0.0.0/8"
+
+
+def test_static_routes_missing_from_live_table_are_inactive():
+    """NCP-4410: IPsec statics stay in config when the tunnels are down."""
+    live = summarize_routes(
+        [
+            {
+                "type": "static",
+                "ip_mask": "0.0.0.0/0",
+                "gateway": "172.17.0.26",
+                "interface": "wan1",
+                "distance": 10,
+                "metric": 0,
+            },
+            {
+                "type": "connect",
+                "ip_mask": "172.17.0.0/24",
+                "gateway": "0.0.0.0",
+                "interface": "port1",
+                "distance": 0,
+                "metric": 0,
+            },
+        ]
+    )
+    static = summarize_static_routes(
+        [
+            {
+                "dst": "0.0.0.0 0.0.0.0",
+                "gateway": "172.17.0.26",
+                "device": "wan1",
+                "status": "enable",
+                "distance": 10,
+            },
+            {
+                "dst": "172.16.24.0 255.255.255.0",
+                "gateway": "115.112.102.22",
+                "device": "SJC-MUM-IPSEC",
+                "status": "enable",
+                "distance": 25,
+            },
+            {
+                "dst": "172.16.26.0 255.255.255.0",
+                "gateway": "65.23.36.33",
+                "device": "SJC-SIN-IPSEC",
+                "status": "enable",
+                "distance": 10,
+            },
+        ]
+    )
+    annotated, inactive = mark_static_route_activity(static, live)
+    by_dest = {row["destination"]: row for row in annotated}
+    assert by_dest["0.0.0.0/0"]["active"] is True
+    assert by_dest["172.16.24.0/24"]["active"] is False
+    assert by_dest["172.16.26.0/24"]["active"] is False
+    assert [row["destination"] for row in inactive] == [
+        "172.16.24.0/24",
+        "172.16.26.0/24",
+    ]
 
 
 def test_hit_counters_mark_policy_zero_as_implicit():
