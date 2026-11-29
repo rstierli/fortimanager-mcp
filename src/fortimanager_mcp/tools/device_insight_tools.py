@@ -24,7 +24,10 @@ from fortimanager_mcp.tools.device_insight_summary import (
     topology_mermaid,
 )
 from fortimanager_mcp.tools.device_read_summary import summarize_ipsec_tunnels
-from fortimanager_mcp.tools.device_status_summary import decode_device_status
+from fortimanager_mcp.tools.device_status_summary import (
+    decode_device_status,
+    format_firmware_version,
+)
 from fortimanager_mcp.utils.config import get_default_adom
 from fortimanager_mcp.utils.errors import client_safe_error
 from fortimanager_mcp.utils.validation import validate_adom, validate_device_name
@@ -211,11 +214,16 @@ async def get_device_alerts(
         if lic_err:
             unavailable.append("licenses")
 
-        installed = None
+        installed = format_firmware_version(record)
         newer = None
-        if all(isinstance(record.get(k), int) for k in ("os_ver", "mr", "patch")):
-            version = (record["os_ver"], record["mr"], record["patch"])
-            installed = "{}.{}.{}".format(*version)
+        # Version ints are decoded to words for status fields only; os_ver/mr/patch
+        # stay numeric on the FMG record until _decode_status — after decode,
+        # os_ver may still be int when present. Prefer the raw tuple when possible.
+        raw_os = record.get("os_ver")
+        raw_mr = record.get("mr")
+        raw_patch = record.get("patch")
+        if all(isinstance(v, int) for v in (raw_os, raw_mr, raw_patch)):
+            version = (raw_os, raw_mr, raw_patch)
             try:
                 catalog = await _get_client().list_available_firmware(
                     platform=record.get("platform_str"), product="FGT"

@@ -294,9 +294,16 @@ def evaluate_alerts(
             if isinstance(item, dict) and item.get("status") == "expired":
                 expired.setdefault(_date(item.get("expires")) or "unknown date", []).append(name)
     for when, names in sorted(expired.items()):
+        n = len(names)
+        label = "service" if n == 1 else "services"
+        services = sorted(names)
         findings.append(
-            _finding("medium", "license", f"{len(names)} FortiGuard services expired",
-                     f"Expired {when}: {', '.join(sorted(names))}.")
+            _finding(
+                "medium",
+                "license",
+                f"{n} FortiGuard {label} expired",
+                f"Expired {when}: {', '.join(services)}.",
+            )
         )
 
     if newer_patch:

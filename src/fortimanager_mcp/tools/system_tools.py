@@ -271,7 +271,7 @@ async def get_device(
 
     Example:
         >>> result = await get_device("FGT-HQ", "root")
-        >>> print(f"Version: {result['device']['os_ver']}")
+        >>> print(f"Version: {result['device'].get('firmware_version')}")
         >>> print(f"Platform: {result['device']['platform_str']}")
     """
     adom = adom or get_default_adom()

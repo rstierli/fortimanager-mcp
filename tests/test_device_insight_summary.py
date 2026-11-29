@@ -118,7 +118,16 @@ def test_alerts_flag_lab_conditions_and_sort_by_severity():
     license_alert = next(item for item in findings if item["category"] == "license")
     assert "2023-04-24" in license_alert["detail"]
     assert "sms" not in license_alert["detail"]
+    assert "2 FortiGuard services expired" in license_alert["title"]
     assert alert_counts(findings)["high"] == 2
+
+
+def test_single_expired_license_uses_singular():
+    findings = evaluate_alerts(
+        licenses={"antivirus": {"status": "expired", "expires": 1682294400}},
+    )
+    license_alert = next(item for item in findings if item["category"] == "license")
+    assert license_alert["title"] == "1 FortiGuard service expired"
 
 
 def test_alerts_accept_decoded_status_strings():
