@@ -84,6 +84,46 @@ def _proxy_results(raw: Any) -> Any:
     return None
 
 
+def _lookup_outcome(results: Any) -> dict[str, Any]:
+    """Map FortiOS policy-lookup results into clear match flags.
+
+    FortiOS ``success: true`` means the lookup **ran**, not that a rule matched.
+    ``policy_id`` / ``policyid`` 0 is the implicit deny (no explicit rule).
+    NCP-4411: do not report matched=True next to policy ID 0.
+    """
+    if not isinstance(results, dict):
+        return {
+            "lookup_ok": None,
+            "matched": None,
+            "implicit_deny": None,
+            "policy_id": None,
+        }
+    lookup_ok = results.get("success")
+    if "policy_id" in results:
+        policy_id = results.get("policy_id")
+    else:
+        policy_id = results.get("policyid")
+    if lookup_ok is True and policy_id == 0:
+        matched = False
+        implicit_deny = True
+    elif lookup_ok is True and policy_id not in (None,):
+        matched = True
+        implicit_deny = False
+    elif lookup_ok is False:
+        matched = False
+        implicit_deny = False
+    else:
+        # success missing/odd, or success true with no policy id
+        matched = None
+        implicit_deny = None
+    return {
+        "lookup_ok": lookup_ok,
+        "matched": matched,
+        "implicit_deny": implicit_deny,
+        "policy_id": policy_id,
+    }
+
+
 def _validate_port(port: int | None, label: str) -> int | None:
     """Validate an optional port number is in the 0-65535 range.
 
@@ -155,13 +195,11 @@ async def policy_lookup(
               actually matched (named package_hint, not package, so it
               can't be misread as verified match data)
             - query: the traffic-tuple fields actually sent to the device
-            - matched: bool from the device's ``results.success`` field
-              when present, else None (the How-To Guide only documents the
-              no-match case: ``{"success": false}``; a positive match's
-              full field set is not documented here, so it is not
-              reshaped -- see ``result``)
-            - result: the raw ``results`` payload returned by the device,
-              passed through unchanged
+            - lookup_ok: FortiOS ``success`` — whether the lookup ran
+            - matched: True only when an explicit rule matched (not policy 0)
+            - implicit_deny: True when lookup_ok and policy_id is 0
+            - policy_id: matched rule id (0 = implicit deny)
+            - result: the raw ``results`` payload from the device
             - message: Error message if failed
 
     Example:
@@ -229,7 +267,7 @@ async def policy_lookup(
             target=[f"/adom/{adom}/device/{device}"],
         )
         results = _proxy_results(raw)
-        matched = results.get("success") if isinstance(results, dict) else None
+        outcome = _lookup_outcome(results)
 
         return {
             "status": "success",
@@ -237,7 +275,10 @@ async def policy_lookup(
             "device": device,
             "package_hint": package,
             "query": query,
-            "matched": matched,
+            "lookup_ok": outcome["lookup_ok"],
+            "matched": outcome["matched"],
+            "implicit_deny": outcome["implicit_deny"],
+            "policy_id": outcome["policy_id"],
             "result": results,
         }
     except Exception as e:

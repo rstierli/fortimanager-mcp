@@ -40,6 +40,18 @@ MOCK_MATCH = [
     }
 ]
 
+# FortiOS returns success:true when the lookup ran, even if no rule matched
+# (policy_id 0 = implicit deny). NCP-4411.
+MOCK_IMPLICIT_DENY = [
+    {
+        "response": {
+            "results": {"success": True, "policy_id": 0},
+        },
+        "status": {"code": 0, "message": "OK"},
+        "target": "fgt-lab-29",
+    }
+]
+
 
 def _client(proxy_return: object) -> AsyncMock:
     client = AsyncMock()
@@ -76,7 +88,31 @@ class TestPolicyLookup:
             )
 
         assert result["matched"] is True
+        assert result["lookup_ok"] is True
+        assert result["implicit_deny"] is False
+        assert result["policy_id"] == 3
         assert result["result"]["policyid"] == 3
+
+    @pytest.mark.asyncio
+    async def test_implicit_deny_is_not_matched(self) -> None:
+        """NCP-4411: success:true + policy_id 0 means lookup ran, no rule matched."""
+        client = _client(MOCK_IMPLICIT_DENY)
+        with patch.object(policy_lookup_tools, "get_fmg_client", return_value=client):
+            result = await policy_lookup_tools.policy_lookup(
+                adom="root",
+                device="fgt-lab-29",
+                protocol=6,
+                dest="8.8.8.8",
+                destport=443,
+                srcintf="port1",
+                sourceip="172.17.0.21",
+            )
+
+        assert result["status"] == "success"
+        assert result["lookup_ok"] is True
+        assert result["matched"] is False
+        assert result["implicit_deny"] is True
+        assert result["policy_id"] == 0
 
     @pytest.mark.asyncio
     async def test_query_and_target_shape(self) -> None:
