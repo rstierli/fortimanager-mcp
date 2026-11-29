@@ -826,15 +826,23 @@ async def get_device_interfaces(
         device = validate_device_name(device)
         client = _get_client()
 
+        from fortimanager_mcp.tools.device_health_summary import (
+            INTERFACE_MONITOR_RESOURCE,
+        )
+
         result = await client.proxy_call(
             action="get",
-            resource="/api/v2/monitor/system/interface",
+            resource=INTERFACE_MONITOR_RESOURCE,
             target=[f"/adom/{adom}/device/{device}"],
         )
 
         return {
             "status": "success",
             "data": result,
+            "note": (
+                "Monitor call includes VLAN and aggregate interfaces "
+                "(include_vlan=true&include_aggregate=true)."
+            ),
         }
     except Exception as e:
         logger.error(f"Failed to get interfaces for {device}: {e}")

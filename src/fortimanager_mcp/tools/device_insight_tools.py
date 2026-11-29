@@ -9,7 +9,11 @@ import logging
 from typing import Any
 
 from fortimanager_mcp.server import get_fmg_client, mcp
-from fortimanager_mcp.tools.device_health_summary import summarize_performance, unwrap_proxy
+from fortimanager_mcp.tools.device_health_summary import (
+    INTERFACE_MONITOR_RESOURCE,
+    summarize_performance,
+    unwrap_proxy,
+)
 from fortimanager_mcp.tools.device_insight_summary import (
     alert_counts,
     evaluate_alerts,
@@ -93,7 +97,7 @@ async def get_device_topology(
         )
         if cmdb_err:
             unavailable.append("interface names")
-        interfaces, if_err = await _proxy_results("/api/v2/monitor/system/interface", adom, device)
+        interfaces, if_err = await _proxy_results(INTERFACE_MONITOR_RESOURCE, adom, device)
         if if_err:
             unavailable.append("interface addresses")
         routes, route_err = await _proxy_results("/api/v2/monitor/router/ipv4", adom, device)
@@ -179,7 +183,7 @@ async def get_device_alerts(
         else:
             perf = summarize_performance(performance, None, None)
 
-        interfaces, if_err = await _proxy_results("/api/v2/monitor/system/interface", adom, device)
+        interfaces, if_err = await _proxy_results(INTERFACE_MONITOR_RESOURCE, adom, device)
         if if_err:
             unavailable.append("interfaces")
         ipsec, ipsec_err = await _proxy_results("/api/v2/monitor/vpn/ipsec", adom, device)

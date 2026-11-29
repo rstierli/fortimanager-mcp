@@ -66,6 +66,11 @@ _COUNTER_FIELDS = (
     "rx_errors",
 )
 
+# Without these flags FortiOS returns physical ports only (NCP-4408: 17 of 29).
+INTERFACE_MONITOR_RESOURCE = (
+    "/api/v2/monitor/system/interface?include_vlan=true&include_aggregate=true"
+)
+
 
 def log_resource(log_type: str, rows: int) -> str:
     """FortiGate disk-log URL for a supported log type."""
@@ -208,9 +213,86 @@ def summarize_interface_counters(results: Any) -> list[dict[str, Any]]:
             continue
         row = {key: iface.get(key) for key in _COUNTER_FIELDS}
         row["link"] = "up" if iface.get("link") else "down"
+        if iface.get("type") is not None:
+            row["type"] = iface.get("type")
         rows.append(row)
     rows.sort(key=lambda item: (item.get("link") != "up", str(item.get("name") or "")))
     return rows
+
+
+def _cmdb_interface_rows(results: Any) -> list[dict[str, Any]]:
+    if isinstance(results, list):
+        return [row for row in results if isinstance(row, dict)]
+    if isinstance(results, dict):
+        # Some shapes nest under results/data
+        for key in ("results", "data"):
+            nested = results.get(key)
+            if isinstance(nested, list):
+                return [row for row in nested if isinstance(row, dict)]
+        # Or a name -> object map
+        return [row for row in results.values() if isinstance(row, dict) and row.get("name")]
+    return []
+
+
+def merge_interfaces_with_inventory(
+    monitor_results: Any,
+    cmdb_results: Any,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Merge live counters with the full cmdb interface inventory (NCP-4408).
+
+    Monitor alone omits VLANs/aggregates/tunnels unless include flags are set,
+    and still may miss hard-switch/tunnel entries. cmdb lists every interface
+    with its type; counters are filled in when the monitor has that name.
+    """
+    counters = {
+        row["name"]: row
+        for row in summarize_interface_counters(monitor_results)
+        if row.get("name")
+    }
+    inventory = _cmdb_interface_rows(cmdb_results)
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in inventory:
+        name = item.get("name")
+        if not isinstance(name, str) or not name or name in seen:
+            continue
+        seen.add(name)
+        base = counters.pop(name, {})
+        link = base.get("link")
+        if link is None:
+            status = str(item.get("status") or "").lower()
+            link = "up" if status in ("up", "1", "enable") else None
+        rows.append(
+            {
+                "name": name,
+                "type": item.get("type") or base.get("type"),
+                "alias": item.get("alias") or base.get("alias") or None,
+                "ip": base.get("ip") if base.get("ip") not in (None, "", "0.0.0.0") else item.get("ip"),
+                "link": link,
+                "speed": base.get("speed"),
+                "duplex": base.get("duplex"),
+                "tx_packets": base.get("tx_packets"),
+                "rx_packets": base.get("rx_packets"),
+                "tx_bytes": base.get("tx_bytes"),
+                "rx_bytes": base.get("rx_bytes"),
+                "tx_errors": base.get("tx_errors"),
+                "rx_errors": base.get("rx_errors"),
+            }
+        )
+    for name, base in counters.items():
+        rows.append({**base, "type": base.get("type")})
+    rows.sort(
+        key=lambda item: (
+            str(item.get("type") or "zzzz"),
+            item.get("link") != "up",
+            str(item.get("name") or ""),
+        )
+    )
+    count_by_type: dict[str, int] = {}
+    for row in rows:
+        key = str(row.get("type") or "unknown")
+        count_by_type[key] = count_by_type.get(key, 0) + 1
+    return rows, count_by_type
 
 
 def summarize_logs(log_type: str, results: Any) -> list[dict[str, Any]]:

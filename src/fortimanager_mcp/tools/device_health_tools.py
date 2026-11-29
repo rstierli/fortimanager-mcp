@@ -10,8 +10,10 @@ from typing import Any
 
 from fortimanager_mcp.server import get_fmg_client, mcp
 from fortimanager_mcp.tools.device_health_summary import (
+    INTERFACE_MONITOR_RESOURCE,
     clamp_rows,
     log_resource,
+    merge_interfaces_with_inventory,
     summarize_interface_counters,
     summarize_logs,
     summarize_performance,
@@ -91,27 +93,43 @@ async def get_device_interface_counters(
 ) -> dict[str, Any]:
     """Get live packet and byte counters for each interface on a FortiGate.
 
+    Includes VLANs, aggregates, tunnels, and hard-switch interfaces — not
+    only physical ports (NCP-4408).
+
     Args:
         adom: ADOM name (default: root)
         device: FortiManager device name
 
     Returns:
-        One row per interface: link up/down, IP, speed, tx/rx packets,
-        tx/rx bytes, and tx/rx errors.
+        One row per interface: type, link up/down, IP, speed, tx/rx packets,
+        tx/rx bytes, and tx/rx errors, plus count_by_type.
     """
     adom = adom or get_default_adom()
     try:
         adom = validate_adom(adom)
         device = validate_device_name(device or "")
-        results, err = await _proxy_results("/api/v2/monitor/system/interface", adom, device)
+        results, err = await _proxy_results(INTERFACE_MONITOR_RESOURCE, adom, device)
         if err:
             return err
-        interfaces = summarize_interface_counters(results)
+        # Full inventory (types) from cmdb; counters from monitor.
+        cmdb, cmdb_err = await _proxy_results(
+            "/api/v2/cmdb/system/interface", adom, device
+        )
+        if cmdb_err:
+            interfaces = summarize_interface_counters(results)
+            count_by_type: dict[str, int] = {}
+        else:
+            interfaces, count_by_type = merge_interfaces_with_inventory(results, cmdb)
         return {
             "status": "success",
             "device": device,
             "adom": adom,
             "count": len(interfaces),
+            "count_by_type": count_by_type,
+            "note": (
+                "Includes physical, VLAN, aggregate, tunnel, and hard-switch "
+                "interfaces when present on the firewall."
+            ),
             "interfaces": interfaces,
         }
     except Exception as e:

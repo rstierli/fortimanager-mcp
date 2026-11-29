@@ -1,7 +1,9 @@
 """Summaries for the live FortiGate health tools."""
 
 from fortimanager_mcp.tools.device_health_summary import (
+    INTERFACE_MONITOR_RESOURCE,
     log_resource,
+    merge_interfaces_with_inventory,
     summarize_interface_counters,
     summarize_logs,
     summarize_performance,
@@ -34,6 +36,47 @@ def test_interface_counters_mark_link_and_keep_bytes():
     )
     assert rows[0]["link"] == "up"
     assert rows[0]["tx_bytes"] == 10
+
+
+def test_interface_monitor_includes_vlan_and_aggregate_flags():
+    assert "include_vlan=true" in INTERFACE_MONITOR_RESOURCE
+    assert "include_aggregate=true" in INTERFACE_MONITOR_RESOURCE
+
+
+def test_merge_interfaces_keeps_vlans_tunnels_and_hard_switch():
+    """NCP-4408: cmdb inventory brings interfaces the physical-only monitor omits."""
+    monitor = {
+        "port1": {
+            "name": "port1",
+            "link": True,
+            "tx_bytes": 100,
+            "rx_bytes": 50,
+            "tx_packets": 1,
+            "rx_packets": 2,
+            "tx_errors": 0,
+            "rx_errors": 0,
+        }
+    }
+    cmdb = [
+        {"name": "port1", "type": "physical", "alias": "Towards Spine-2"},
+        {"name": "SJC-MUM-PIP", "type": "vlan", "alias": ""},
+        {"name": "SJC-MUM-IPSEC", "type": "tunnel", "alias": ""},
+        {"name": "lan", "type": "hard-switch", "alias": ""},
+        {"name": "fortilink", "type": "aggregate", "alias": ""},
+    ]
+    rows, by_type = merge_interfaces_with_inventory(monitor, cmdb)
+    names = {row["name"] for row in rows}
+    assert names == {"port1", "SJC-MUM-PIP", "SJC-MUM-IPSEC", "lan", "fortilink"}
+    assert by_type == {
+        "physical": 1,
+        "vlan": 1,
+        "tunnel": 1,
+        "hard-switch": 1,
+        "aggregate": 1,
+    }
+    port1 = next(row for row in rows if row["name"] == "port1")
+    assert port1["tx_bytes"] == 100
+    assert port1["type"] == "physical"
 
 
 def test_logs_drop_empty_fields_and_reject_unknown_type():
