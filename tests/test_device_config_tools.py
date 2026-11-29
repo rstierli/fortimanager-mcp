@@ -1093,7 +1093,7 @@ class TestTheRadioModeIsReadByName:
     async def test_the_switch_names_what_the_radio_broadcasts_afterwards(
         self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
     ) -> None:
-        """A list left from an earlier manual setup goes live again with the switch."""
+        """A list stored on a tunnel radio goes live again with the switch."""
         result = await self._assign(
             mock_client,
             mock_fmg_instance,

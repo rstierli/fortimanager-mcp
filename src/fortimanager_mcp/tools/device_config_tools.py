@@ -1274,9 +1274,10 @@ async def assign_vap_to_wtp_profile(
             if refusal:
                 return refusal
         if not_manual:
-            # A radio that was manual once keeps its old list while in tunnel
-            # or bridge mode, and that list goes live again with the switch.
-            # Name what each radio will broadcast, not only what stops.
+            # Name what each radio will broadcast, not only what stops. A
+            # switch to tunnel through FortiManager clears the radio's list
+            # (8.0.2), but a profile written another way may still carry one,
+            # and it goes live again with the switch.
             lists = "; ".join(
                 f"radio-{n}: {', '.join(_with_vap(_stored_vaps(stored.get(f'radio-{n}')), vap))}"
                 for n in sorted(not_manual)
