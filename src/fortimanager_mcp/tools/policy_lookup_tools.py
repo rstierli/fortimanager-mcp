@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
+from fortimanager_mcp.utils.device_proxy import in_vdom as _in_vdom
 from fortimanager_mcp.utils.device_proxy import proxy_error as _proxy_error
 from fortimanager_mcp.utils.device_proxy import proxy_results as _proxy_results
 from fortimanager_mcp.utils.errors import client_safe_error
@@ -31,6 +32,7 @@ from fortimanager_mcp.utils.validation import (
     validate_device_name,
     validate_interface_name,
     validate_ipv4_address,
+    validate_object_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -95,6 +97,7 @@ async def policy_lookup(
     sourceport: int | None = None,
     destport: int | None = None,
     package: str | None = None,
+    vdom: str | None = None,
 ) -> dict[str, Any]:
     """Simulate a firewall policy lookup for a traffic 5-tuple against a managed device.
 
@@ -107,9 +110,9 @@ async def policy_lookup(
 
     Args:
         adom: ADOM name
-        device: Managed device name (e.g. "FGT-HQ"). Accepts the
-            "device[vdom]" bracket suffix used elsewhere in this codebase
-            to target a specific VDOM.
+        device: Managed device name (e.g. "FGT-HQ"). A "device[vdom]"
+            suffix is refused: a proxy target names a device, not a VDOM
+            (FortiManager answers it with -11). Use vdom instead.
         dest: Destination IPv4 address to test (e.g. "8.8.8.8")
         protocol: IP protocol number to test -- 6=TCP, 17=UDP, 1=ICMP,
             47=GRE, 50=ESP, 51=AH, 58=ICMPv6, 132=SCTP.
@@ -123,9 +126,10 @@ async def policy_lookup(
             FortiOS 7.6.7 answers a lookup without it with HTTP 424 and one
             with ``any`` (not an interface) with HTTP 400, both returned as
             ``device_proxy_error``. Omitted from the query when not given.
-        sourceip: Source IPv4 address to test (optional; omitted from the
-            query when not given -- the How-To Guide's own example queried
-            with this field empty)
+        sourceip: Source IPv4 address to test. Pass it: FortiOS 7.6.7
+            answers a lookup without it with HTTP 424 on every interface
+            type, although the How-To Guide's example queried with this
+            field empty. Omitted from the query when not given.
         sourceport: Source port to test (optional; omitted when not given)
         destport: Destination port to test (optional; 0 -- "any port",
             per the How-To Guide example -- when not given)
@@ -134,6 +138,9 @@ async def policy_lookup(
             reflects whatever package is currently installed. Pass this if
             you want it echoed back (as package_hint) in the result to
             cross-check against what you expect to be installed.
+        vdom: VDOM to look the traffic up in (optional). Sent to the
+            device as ``vdom=`` in the query. Without it the request names
+            no VDOM, and the device answers for its management VDOM.
 
     Returns:
         dict: Lookup result with keys:
@@ -167,6 +174,12 @@ async def policy_lookup(
     try:
         adom = validate_adom(adom)
         device = validate_device_name(device)
+        if "[" in device:
+            raise ValidationError(
+                f"device '{device}' carries a [vdom] suffix, which a proxy target "
+                "cannot express. Pass the device name alone and the VDOM as vdom."
+            )
+        vdom = validate_object_name(vdom, "VDOM") if vdom else None
         dest = validate_ipv4_address(dest)
         if protocol not in _KNOWN_PROTOCOLS:
             raise ValidationError(
@@ -210,7 +223,9 @@ async def policy_lookup(
         if sourceport is not None:
             query["sourceport"] = sourceport
 
-        resource = f"/api/v2/monitor/firewall/policy-lookup/select?{urlencode(query)}"
+        resource = _in_vdom(
+            f"/api/v2/monitor/firewall/policy-lookup/select?{urlencode(query)}", vdom
+        )
 
         raw = await client.proxy_call(
             action="get",
@@ -221,6 +236,14 @@ async def policy_lookup(
         # a lookup that never ran is not "no matching policy".
         error = _proxy_error(raw)
         if error:
+            missing = [f for f, v in (("srcintf", srcintf), ("sourceip", sourceip)) if not v]
+            if missing and "424" in error:
+                # FortiOS 7.6.7 answers a lookup without either field with
+                # a bare 424, which says nothing about what is missing.
+                error = (
+                    f"{error}. The lookup was sent without {' and '.join(missing)}, "
+                    "which FortiOS 7.6.7 answers with HTTP 424; pass srcintf and sourceip."
+                )
             return {"status": "error", "message": error, "error_code": "device_proxy_error"}
         results = _proxy_results(raw)
         matched = results.get("success") if isinstance(results, dict) else None
