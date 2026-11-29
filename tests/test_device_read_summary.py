@@ -31,11 +31,40 @@ def test_static_routes_use_the_device_field_as_interface():
 
 def test_hit_counters_mark_policy_zero_as_implicit():
     rows = summarize_hit_counters(
-        [{"policyid": 0, "packets": 10, "bytes": 100, "active_sessions": 0, "asic_bytes": 1}]
+        [
+            {
+                "policyid": 0,
+                "packets": 10,
+                "bytes": 100,
+                "active_sessions": 0,
+                "hit_count": 2,
+                "asic_bytes": 1,
+            }
+        ]
     )
     assert rows[0]["implicit"] is True
     assert rows[0]["packets"] == 10
+    assert rows[0]["hit_count"] == 2
+    assert rows[0]["name"] == "implicit deny"
     assert "asic_bytes" not in rows[0]
+
+
+def test_hit_counters_join_rule_names_from_policy_list():
+    """NCP-4412: counters alone have no names; join from cmdb policy list."""
+    rows = summarize_hit_counters(
+        [
+            {"policyid": 5, "hit_count": 3, "packets": 23, "bytes": 2300, "active_sessions": 0},
+            {"policyid": 0, "hit_count": 1, "packets": 5, "bytes": 50, "active_sessions": 0},
+        ],
+        policies=[
+            {"policyid": 5, "name": "SJC-MUM-out"},
+            {"policyid": 4, "name": "block-suspicious-ips"},
+        ],
+    )
+    by_id = {row["policyid"]: row for row in rows}
+    assert by_id[5]["name"] == "SJC-MUM-out"
+    assert by_id[5]["hit_count"] == 3
+    assert by_id[0]["name"] == "implicit deny"
 
 
 def test_ipsec_tunnel_is_down_when_every_phase2_is_down():

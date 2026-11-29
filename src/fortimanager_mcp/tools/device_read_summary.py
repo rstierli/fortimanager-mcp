@@ -88,25 +88,53 @@ def summarize_static_routes(results: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def summarize_hit_counters(results: Any) -> list[dict[str, Any]]:
-    """Current per-policy packet and byte counters.
+def _policy_names_by_id(policies: Any) -> dict[Any, str | None]:
+    """Map firewall policyid -> name from a cmdb policy list."""
+    names: dict[Any, str | None] = {}
+    for row in _as_rows(policies):
+        if not isinstance(row, dict):
+            continue
+        policyid = row.get("policyid")
+        if policyid is None:
+            continue
+        name = row.get("name")
+        names[policyid] = name if isinstance(name, str) and name.strip() else None
+    return names
+
+
+def summarize_hit_counters(
+    results: Any,
+    policies: Any = None,
+) -> list[dict[str, Any]]:
+    """Current per-policy packet, byte, and hit counters.
 
     policyid 0 is the implicit rule counter when the firewall includes it.
     These numbers are since the firewall last cleared them, not a 30-day history.
+
+    When ``policies`` (cmdb firewall policy list) is provided, each row also
+    gets the rule ``name``. IDs are the firewall's, not FortiManager package IDs.
     """
     if not isinstance(results, list):
         return []
+    names_by_id = _policy_names_by_id(policies) if policies is not None else {}
     rows = []
     for item in results:
         if not isinstance(item, dict):
             continue
         policyid = item.get("policyid")
+        if policyid == 0:
+            name = names_by_id.get(policyid) or "implicit deny"
+        else:
+            name = names_by_id.get(policyid)
         rows.append(
             {
                 "policyid": policyid,
+                "name": name,
+                "hit_count": item.get("hit_count"),
                 "packets": item.get("packets"),
                 "bytes": item.get("bytes"),
                 "active_sessions": item.get("active_sessions"),
+                "last_used": item.get("last_used"),
                 "implicit": policyid == 0,
             }
         )

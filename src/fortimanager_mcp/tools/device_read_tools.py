@@ -86,10 +86,11 @@ async def get_policy_hit_counters(
     adom: str | None = None,
     device: str | None = None,
 ) -> dict[str, Any]:
-    """Get current packet, byte, and session counts for each firewall policy.
+    """Get current hit, packet, byte, and session counts for each firewall policy.
 
-    policyid 0 is the implicit rule when the firewall includes it. Counts are
-    since the firewall last cleared them. This is not a 30-day hit history.
+    Includes the firewall rule name next to each policy ID. policyid 0 is the
+    implicit deny when the firewall includes it. IDs are the firewall's (not
+    FortiManager package IDs). Counts are since the firewall last cleared them.
 
     Args:
         adom: ADOM name (default: root)
@@ -102,13 +103,24 @@ async def get_policy_hit_counters(
         results, err = await _proxy_results("/api/v2/monitor/firewall/policy", adom, device)
         if err:
             return err
-        counters = summarize_hit_counters(results)
+        # Names come from cmdb; monitor counters alone have no rule name.
+        policy_rows, policy_err = await _proxy_results(
+            "/api/v2/cmdb/firewall/policy", adom, device
+        )
+        counters = summarize_hit_counters(
+            results,
+            None if policy_err else policy_rows,
+        )
         return {
             "status": "success",
             "device": device,
             "adom": adom,
             "count": len(counters),
-            "note": "Current counters since they were last cleared. Not a 30-day history.",
+            "note": (
+                "Current counters since they were last cleared. Not a 30-day "
+                "history. policyid values are the firewall's, not FortiManager "
+                "package IDs."
+            ),
             "policies": counters,
         }
     except Exception as e:
