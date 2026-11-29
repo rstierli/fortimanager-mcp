@@ -20,6 +20,7 @@ from fortimanager_mcp.tools.device_insight_summary import (
     interface_index_map,
     latest_patch,
     static_gateways,
+    summarize_device_licenses,
     summarize_neighbors,
     topology_mermaid,
 )
@@ -141,6 +142,48 @@ async def get_device_topology(
         }
     except Exception as e:
         logger.error("Failed to get topology for %s: %s", device, e)
+        msg, code = client_safe_error(e)
+        return {"status": "error", "message": msg, "error_code": code}
+
+
+@mcp.tool()
+async def get_device_license(
+    adom: str | None = None,
+    device: str | None = None,
+) -> dict[str, Any]:
+    """Read one FortiGate's FortiGuard and contract status.
+
+    This is the managed firewall, not the FortiManager's own license
+    (get_fmg_license). Read-only. It does not run commands from a file.
+
+    Args:
+        adom: ADOM name (default: root)
+        device: FortiManager device name
+
+    Returns:
+        one row per service (name, status, expires) plus expired names.
+        expires and expired_on are dates to copy as returned.
+    """
+    adom = adom or get_default_adom()
+    try:
+        adom = validate_adom(adom)
+        device = validate_device_name(device or "")
+        licenses, lic_err = await _proxy_results("/api/v2/monitor/license/status", adom, device)
+        if lic_err:
+            return lic_err
+        summary = summarize_device_licenses(licenses)
+        return {
+            "status": "success",
+            "device": device,
+            "adom": adom,
+            **summary,
+            "note": (
+                "FortiGate FortiGuard and contract status. Not the FortiManager's "
+                "own license. Copy expires and expired_on as returned."
+            ),
+        }
+    except Exception as e:
+        logger.error("Failed to get license status for %s: %s", device, e)
         msg, code = client_safe_error(e)
         return {"status": "error", "message": msg, "error_code": code}
 

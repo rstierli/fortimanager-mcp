@@ -194,6 +194,58 @@ def _date(epoch: Any) -> str | None:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
+_LICENSE_META = {
+    "status",
+    "expires",
+    "entitlement",
+    "type",
+    "version",
+    "last_update",
+    "db_version",
+    "last_update_attempt",
+    "last_update_result",
+}
+
+
+def summarize_device_licenses(licenses: Any) -> dict[str, Any]:
+    """FortiGate FortiGuard and contract rows the model can copy.
+
+    Dates are YYYY-MM-DD. expired_on is set only when status is expired, so a
+    summary does not rewrite the year. Nested contracts (FortiCare support)
+    are flattened. Update versions and other metadata are left out.
+    """
+    services: list[dict[str, Any]] = []
+    if isinstance(licenses, dict):
+        for name, item in licenses.items():
+            services.extend(_license_rows(str(name), item))
+    services.sort(key=lambda row: row["name"])
+    expired = [row["name"] for row in services if row["status"] == "expired"]
+    return {
+        "services": services,
+        "service_count": len(services),
+        "expired_count": len(expired),
+        "expired": expired,
+    }
+
+
+def _license_rows(name: str, item: Any) -> list[dict[str, Any]]:
+    if not isinstance(item, dict):
+        return []
+    rows: list[dict[str, Any]] = []
+    status = item.get("status")
+    if isinstance(status, str) and status:
+        expires = _date(item.get("expires"))
+        row: dict[str, Any] = {"name": name, "status": status, "expires": expires}
+        if status == "expired" and expires:
+            row["expired_on"] = expires
+        rows.append(row)
+    for key, child in item.items():
+        if key in _LICENSE_META or not isinstance(child, dict):
+            continue
+        rows.extend(_license_rows(f"{name}.{key}", child))
+    return rows
+
+
 def _finding(
     severity: str,
     category: str,

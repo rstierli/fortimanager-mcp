@@ -164,6 +164,10 @@ def register_dynamic_tools(mcp_server: FastMCP) -> None:
                     "get_device_logs",
                     "Recent on-box traffic, system, or threat logs",
                 ),
+                (
+                    "get_device_license",
+                    "FortiGate FortiGuard and contract status, not the FortiManager license",
+                ),
             ],
             "device_config": [
                 ("create_device_interface", "Create VLAN subinterface in device DB"),
@@ -725,6 +729,7 @@ def register_dynamic_tools(mcp_server: FastMCP) -> None:
                 "device_insight_tools": {
                     "get_device_topology",
                     "get_device_alerts",
+                    "get_device_license",
                 },
                 "device_config_tools": {
                     "create_device_interface",

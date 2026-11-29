@@ -6,6 +6,7 @@ from fortimanager_mcp.tools.device_insight_summary import (
     interface_index_map,
     latest_patch,
     static_gateways,
+    summarize_device_licenses,
     summarize_neighbors,
     topology_mermaid,
 )
@@ -142,6 +143,33 @@ def test_alerts_accept_decoded_status_strings():
     titles = [item["title"] for item in findings]
     assert "Firewall is disconnected from FortiManager" in titles
     assert "Firewall configuration is out of sync" in titles
+
+
+def test_device_license_rows_copy_dates_and_flatten_contracts():
+    summary = summarize_device_licenses(
+        {
+            "antivirus": {"status": "expired", "expires": 1682294400, "version": "92.00000"},
+            "ips": {"status": "licensed", "expires": 1893456000},
+            "sms": {"status": "no_license"},
+            "forticare": {
+                "status": "registered",
+                "support": {
+                    "hardware": {"status": "expired", "expires": 1682294400},
+                },
+            },
+            "serial": "FGT123",
+        }
+    )
+    by_name = {row["name"]: row for row in summary["services"]}
+    assert by_name["antivirus"]["expired_on"] == "2023-04-24"
+    assert by_name["antivirus"]["expires"] == "2023-04-24"
+    assert "version" not in by_name["antivirus"]
+    assert by_name["ips"]["status"] == "licensed"
+    assert "expired_on" not in by_name["ips"]
+    assert by_name["forticare.support.hardware"]["expired_on"] == "2023-04-24"
+    assert "serial" not in by_name
+    assert summary["expired"] == ["antivirus", "forticare.support.hardware"]
+    assert summary["expired_count"] == 2
 
 
 def test_healthy_device_has_no_alerts():
