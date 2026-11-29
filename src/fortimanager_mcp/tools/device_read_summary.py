@@ -243,6 +243,39 @@ def _as_rows(value: Any) -> list[Any]:
     return []
 
 
+def decode_policy_enums(policy: dict[str, Any]) -> dict[str, Any]:
+    """Replace raw FMG action/status integers with readable words (NCP-4406/4298).
+
+    FortiManager returns ``action`` 0/1 and ``status`` 0/1 unless verbose mode
+    is on. Leaving the integers in tool output makes the model echo
+    ``deny (action 0)`` or misread every rule as disabled.
+    """
+    out = dict(policy)
+    if "status" in out:
+        decoded = _token(out["status"], _STATUS)
+        if decoded is not None:
+            out["status"] = decoded
+    if "action" in out:
+        decoded = _token(out["action"], _ACTION)
+        if decoded is not None:
+            out["action"] = decoded
+    return out
+
+
+def count_policy_status(policies: list[dict[str, Any]]) -> dict[str, int]:
+    """Count enabled vs disabled after ``decode_policy_enums`` (or raw ints)."""
+    enabled = 0
+    disabled = 0
+    for policy in policies:
+        status = policy.get("status")
+        token = _token(status, _STATUS) if status is not None else None
+        if token == "enable":
+            enabled += 1
+        elif token == "disable":
+            disabled += 1
+    return {"enabled_count": enabled, "disabled_count": disabled}
+
+
 def _policy_view(policy: dict[str, Any]) -> dict[str, Any]:
     return {
         "policyid": policy.get("policyid"),

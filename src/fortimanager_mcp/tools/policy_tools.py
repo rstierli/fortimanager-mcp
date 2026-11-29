@@ -12,6 +12,10 @@ from typing import Any
 
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
+from fortimanager_mcp.tools.device_read_summary import (
+    count_policy_status,
+    decode_policy_enums,
+)
 from fortimanager_mcp.utils.config import get_settings
 from fortimanager_mcp.utils.errors import ResourceNotFoundError, client_safe_error
 from fortimanager_mcp.utils.install_gate import package_revision, record_preview
@@ -355,12 +359,20 @@ async def list_firewall_policies(
             fields=fields,
             range=range_param,
         )
+        decoded = [
+            decode_policy_enums(p) if isinstance(p, dict) else p for p in policies
+        ]
+        counts = count_policy_status(
+            [p for p in decoded if isinstance(p, dict)]
+        )
 
         return {
             "status": "success",
-            "count": len(policies),
+            "count": len(decoded),
             "total": total,
-            "policies": policies,
+            "enabled_count": counts["enabled_count"],
+            "disabled_count": counts["disabled_count"],
+            "policies": decoded,
         }
     except Exception as e:
         logger.error(f"Failed to list policies in {package}: {e}")
@@ -396,6 +408,8 @@ async def get_firewall_policy(
         package = validate_package_name(package)
         client = _get_client()
         policy = await client.get_firewall_policy(adom, package, policyid)
+        if isinstance(policy, dict):
+            policy = decode_policy_enums(policy)
 
         return {
             "status": "success",
@@ -1169,11 +1183,19 @@ async def search_firewall_policies(
             pkg=package,
             filter=filters if filters else None,
         )
+        decoded = [
+            decode_policy_enums(p) if isinstance(p, dict) else p for p in policies
+        ]
+        counts = count_policy_status(
+            [p for p in decoded if isinstance(p, dict)]
+        )
 
         return {
             "status": "success",
-            "count": len(policies),
-            "policies": policies,
+            "count": len(decoded),
+            "enabled_count": counts["enabled_count"],
+            "disabled_count": counts["disabled_count"],
+            "policies": decoded,
         }
     except Exception as e:
         logger.error(f"Failed to search policies: {e}")

@@ -39,6 +39,12 @@ class TestPolicyListTools:
         assert result["status"] == "success"
         assert result["count"] == 2
         assert result["policies"][0]["name"] == "Allow-Web"
+        # NCP-4406/4298: integers decoded to words; counts for summaries
+        assert result["policies"][0]["action"] == "accept"
+        assert result["policies"][0]["status"] == "enable"
+        assert result["policies"][1]["action"] == "deny"
+        assert result["enabled_count"] == 2
+        assert result["disabled_count"] == 0
 
     @pytest.mark.asyncio
     async def test_list_firewall_policies_not_connected(self) -> None:
@@ -70,6 +76,8 @@ class TestPolicyListTools:
 
         assert result["status"] == "success"
         assert result["policy"]["name"] == "Allow-Web"
+        assert result["policy"]["action"] == "accept"
+        assert result["policy"]["status"] == "enable"
 
 
 class TestPolicyCrudTools:

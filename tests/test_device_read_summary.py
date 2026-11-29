@@ -2,6 +2,8 @@
 
 from fortimanager_mcp.tools.device_read_summary import (
     compare_policies,
+    count_policy_status,
+    decode_policy_enums,
     mark_static_route_activity,
     summarize_hit_counters,
     summarize_ipsec_tunnels,
@@ -125,6 +127,21 @@ def test_hit_counters_join_rule_names_from_policy_list():
     assert by_id[5]["name"] == "SJC-MUM-out"
     assert by_id[5]["hit_count"] == 3
     assert by_id[0]["name"] == "implicit deny"
+
+
+def test_decode_policy_enums_and_status_counts():
+    """NCP-4406/4298: FMG ints become words; counts stop 'all disabled' slips."""
+    rows = [
+        decode_policy_enums({"policyid": 1, "name": "a", "action": 0, "status": 0}),
+        decode_policy_enums({"policyid": 4, "name": "block-suspicious-ips", "action": 0, "status": 1}),
+        decode_policy_enums({"policyid": 5, "name": "b", "action": "1", "status": "0"}),
+    ]
+    assert rows[0]["action"] == "deny"
+    assert rows[0]["status"] == "disable"
+    assert rows[1]["status"] == "enable"
+    assert rows[2]["action"] == "accept"
+    counts = count_policy_status(rows)
+    assert counts == {"enabled_count": 1, "disabled_count": 2}
 
 
 def test_ipsec_tunnel_is_down_when_every_phase2_is_down():
