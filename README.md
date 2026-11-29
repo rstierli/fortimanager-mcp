@@ -537,7 +537,7 @@ nothing talks to the FortiGate directly.
 | `list_device_vaps` | List wireless VAPs (SSIDs), passphrases stripped |
 | `create_device_vap` | Create a wireless VAP/SSID with security mode and VLAN mapping |
 | `delete_device_vap` | Delete a wireless VAP |
-| `assign_vap_to_wtp_profile` | Add a VAP to FortiAP profile radios so the SSID broadcasts. Refuses a radio in tunnel or bridge mode unless `switch_to_manual` is set |
+| `assign_vap_to_wtp_profile` | Add a VAP to FortiAP profile radios so the SSID broadcasts. Refuses a radio in tunnel or bridge mode unless `switch_to_manual` is set, a radio not in AP mode, and a non-WPA3 VAP on a 6 GHz radio |
 | `list_device_wtp_profiles` | List FortiAP (WTP) profiles in the device DB |
 | `get_device_wtp_profile` | Get a FortiAP (WTP) profile, radios included |
 | `update_device_wtp_profile_radio` | Update one radio's `channel`/`channel-bonding`, other fields untouched |
