@@ -180,7 +180,8 @@ async def get_device_logs(
             "rows": clamp_rows(rows),
             "entries": entries,
             "note": (
-                "On-box FortiGate disk log. This is not a query of an external syslog server."
+                "On-box FortiGate disk log. This is not a query of an external syslog server. "
+                "entries is the full page. List every entry. Do not merge identical rows."
             ),
         }
     except ValueError as e:
