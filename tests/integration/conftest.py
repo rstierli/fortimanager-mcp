@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fortimanager_mcp.api.client import FortiManagerClient  # noqa: E402
+from fortimanager_mcp.utils.errors import ValidationError  # noqa: E402
 
 # =============================================================================
 # Skip Decorators
@@ -85,8 +86,27 @@ async def fmg_client(
         timeout=30,
     )
     await client.connect()
-    yield client
-    await client.disconnect()
+    adom = os.getenv("TEST_ADOM", "mcp-dev-test")
+    # With workspace mode on for the test ADOM, every write there needs the
+    # ADOM locked first, and a change is only kept once it is committed. Lock
+    # for the test, then commit and unlock, so the objects one test creates
+    # are there for the next. The lock is held by the admin behind the API
+    # token, not by this client, so a later test's client can commit it too.
+    # An ADOM without workspace answers the lock with -9 (measured on 8.0.2).
+    try:
+        await client.lock_adom(adom)
+        locked = True
+    except ValidationError:
+        locked = False
+    try:
+        yield client
+    finally:
+        if locked:
+            try:
+                await client.commit_adom(adom)
+            finally:
+                await client.unlock_adom(adom)
+        await client.disconnect()
 
 
 # =============================================================================
