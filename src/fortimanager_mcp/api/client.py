@@ -3641,8 +3641,12 @@ class FortiManagerClient:
         device: str,
         vdom: str,
         name: str,
+        verbose: bool = False,
     ) -> Any:
         """Get a device-DB wireless VAP (SSID) by name.
+
+        With ``verbose`` the enum fields come back as their CLI names (see
+        ``get_verbose``), which is what a check of the security mode needs.
 
         FNDN: GET /pm/config/device/{device}/vdom/{vdom}/wireless-controller/vap/{name}
 
@@ -3651,7 +3655,8 @@ class FortiManagerClient:
         device across the wire, each carrying its encrypted ``passphrase``
         and ``sae-password`` blobs, to look at a single field.
         """
-        return await self.get(
+        read = self.get_verbose if verbose else self.get
+        return await read(
             f"/pm/config/device/{device}/vdom/{vdom}/wireless-controller/vap/{name}",
         )
 
@@ -3689,12 +3694,17 @@ class FortiManagerClient:
         device: str,
         vdom: str,
         name: str,
+        verbose: bool = False,
     ) -> Any:
         """Get a device-DB FortiAP (WTP) profile by name.
 
+        With ``verbose`` the enum fields come back as their CLI names (see
+        ``get_verbose``), which is what a check of a radio's mode needs.
+
         FNDN: GET /pm/config/device/{device}/vdom/{vdom}/wireless-controller/wtp-profile/{name}
         """
-        return await self.get(
+        read = self.get_verbose if verbose else self.get
+        return await read(
             f"/pm/config/device/{device}/vdom/{vdom}/wireless-controller/wtp-profile/{name}",
         )
 
