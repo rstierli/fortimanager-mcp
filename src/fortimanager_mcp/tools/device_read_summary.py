@@ -5,8 +5,9 @@ These keep chat payloads small. They do not call FortiManager.
 
 from typing import Any
 
+# Compared after rules are paired by name. policyid is kept on each row for
+# display but is not a match key — package and firewall IDs are independent.
 _COMPARE_FIELDS = (
-    "name",
     "status",
     "action",
     "srcintf",
@@ -171,36 +172,78 @@ def _policy_view(policy: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _policy_key(row: dict[str, Any]) -> str | None:
+    """Pair rules by name. Package and firewall policy IDs are not the same namespace.
+
+    Unnamed rows fall back to policyid so they are still reported, not dropped.
+    """
+    name = row.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    policyid = row.get("policyid")
+    if policyid is None:
+        return None
+    return f"__policyid__:{policyid}"
+
+
 def compare_policies(package_rows: Any, device_rows: Any) -> dict[str, Any]:
     """Compare a FortiManager package with the policy on the firewall.
 
-    Integers from the package (status 0, action 0) match the firewall words
-    disable and deny. Interface and address objects match by name.
+    Rules are paired by **name**, not policy ID. The same ID can be a different
+    rule on each side (e.g. package id 5 = ncp-qa-deny-dns, firewall id 5 =
+    SJC-MUM-out). Integers from the package (status 0, action 0) match the
+    firewall words disable and deny. Interface and address objects match by name.
     """
     package = [_policy_view(row) for row in _as_rows(package_rows) if isinstance(row, dict)]
     device = [_policy_view(row) for row in _as_rows(device_rows) if isinstance(row, dict)]
-    package_by_id = {row["policyid"]: row for row in package if row.get("policyid") is not None}
-    device_by_id = {row["policyid"]: row for row in device if row.get("policyid") is not None}
+    package_by_name = {
+        key: row for row in package if (key := _policy_key(row)) is not None
+    }
+    device_by_name = {
+        key: row for row in device if (key := _policy_key(row)) is not None
+    }
 
-    only_in_package = [package_by_id[key] for key in package_by_id if key not in device_by_id]
-    only_on_device = [device_by_id[key] for key in device_by_id if key not in package_by_id]
+    only_in_package = [
+        package_by_name[key] for key in package_by_name if key not in device_by_name
+    ]
+    only_on_device = [
+        device_by_name[key] for key in device_by_name if key not in package_by_name
+    ]
     different = []
-    for key in package_by_id:
-        if key not in device_by_id:
+    identical = 0
+    for key in package_by_name:
+        if key not in device_by_name:
             continue
-        left = package_by_id[key]
-        right = device_by_id[key]
+        left = package_by_name[key]
+        right = device_by_name[key]
         fields = {}
         for field in _COMPARE_FIELDS:
             if left.get(field) != right.get(field):
                 fields[field] = {"package": left.get(field), "device": right.get(field)}
         if fields:
-            different.append({"policyid": key, "name": left.get("name") or right.get("name"), "fields": fields})
+            different.append(
+                {
+                    "name": left.get("name") or right.get("name"),
+                    "package_policyid": left.get("policyid"),
+                    "device_policyid": right.get("policyid"),
+                    "fields": fields,
+                }
+            )
+        else:
+            identical += 1
 
+    match = not only_in_package and not only_on_device and not different
+    summary = (
+        f"{len(only_in_package)} only in package, "
+        f"{len(only_on_device)} only on firewall, "
+        f"{len(different)} differ, "
+        f"{identical} identical"
+    )
     return {
-        "package_count": len(package_by_id),
-        "device_count": len(device_by_id),
-        "match": not only_in_package and not only_on_device and not different,
+        "package_count": len(package_by_name),
+        "device_count": len(device_by_name),
+        "match": match,
+        "summary": summary,
         "only_in_package": only_in_package,
         "only_on_device": only_on_device,
         "different": different,

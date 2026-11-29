@@ -161,7 +161,8 @@ async def compare_package_with_device(
     """Compare a FortiManager policy package with the policy on the firewall.
 
     This reads the live firewall policy. It does not install anything.
-    Package status 0 and action 0 are the same as disable and deny.
+    Rules are paired by name (not policy ID). Package status 0 and action 0
+    are the same as disable and deny.
 
     Args:
         package: Policy package name (default: default)
@@ -183,7 +184,10 @@ async def compare_package_with_device(
             "device": device,
             "adom": adom,
             "package": package,
-            "note": "Live firewall policy compared with the FortiManager package.",
+            "note": (
+                "Live firewall policy compared with the FortiManager package. "
+                "Rules are paired by name, not policy ID."
+            ),
             **compared,
         }
     except Exception as e:

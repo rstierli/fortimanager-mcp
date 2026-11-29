@@ -50,47 +50,72 @@ def test_ipsec_tunnel_is_down_when_every_phase2_is_down():
     assert by_name["UP-TUN"] == "up"
 
 
+def _rule(policyid, name, status, action, srcintf="port1", dstintf="wan1"):
+    if isinstance(status, int) or isinstance(action, int):
+        return {
+            "policyid": policyid,
+            "name": name,
+            "status": status,
+            "action": action,
+            "srcintf": [srcintf],
+            "dstintf": [dstintf],
+            "srcaddr": ["all"],
+            "dstaddr": ["all"],
+            "service": ["ALL"],
+        }
+    return {
+        "policyid": policyid,
+        "name": name,
+        "status": status,
+        "action": action,
+        "srcintf": [{"name": srcintf}],
+        "dstintf": [{"name": dstintf}],
+        "srcaddr": [{"name": "all"}],
+        "dstaddr": [{"name": "all"}],
+        "service": [{"name": "ALL"}],
+    }
+
+
 def test_compare_treats_package_integers_as_disable_and_deny():
     compared = compare_policies(
-        package_rows=[
-            {
-                "policyid": 1,
-                "name": "sandbox-test",
-                "status": 0,
-                "action": 0,
-                "srcintf": ["port1"],
-                "dstintf": ["wan1"],
-                "srcaddr": ["all"],
-                "dstaddr": ["all"],
-                "service": ["ALL"],
-            }
-        ],
+        package_rows=[_rule(1, "sandbox-test", 0, 0)],
         device_rows=[
-            {
-                "policyid": 1,
-                "name": "sandbox-test",
-                "status": "disable",
-                "action": "deny",
-                "srcintf": [{"name": "port1"}],
-                "dstintf": [{"name": "wan1"}],
-                "srcaddr": [{"name": "all"}],
-                "dstaddr": [{"name": "all"}],
-                "service": [{"name": "ALL"}],
-            },
-            {
-                "policyid": 3,
-                "name": "only-on-firewall",
-                "status": "enable",
-                "action": "accept",
-                "srcintf": [{"name": "port1"}],
-                "dstintf": [{"name": "wan1"}],
-                "srcaddr": ["all"],
-                "dstaddr": ["all"],
-                "service": ["ALL"],
-            },
+            _rule(1, "sandbox-test", "disable", "deny"),
+            _rule(3, "only-on-firewall", "enable", "accept"),
         ],
     )
     assert compared["match"] is False
     assert compared["different"] == []
-    assert compared["only_on_device"][0]["policyid"] == 3
+    assert compared["only_on_device"][0]["name"] == "only-on-firewall"
     assert compared["only_in_package"] == []
+    assert compared["summary"] == "0 only in package, 1 only on firewall, 0 differ, 1 identical"
+
+
+def test_compare_pairs_by_name_not_policy_id():
+    """NCP-4404: same policy ID can be a different rule on each side."""
+    package = [
+        _rule(1, "sandbox-test", 0, 0),
+        _rule(2, "sandbox-test-2", 0, 0),
+        _rule(3, "sandbox-check", 0, 0),
+        _rule(4, "block-suspicious-ips", 1, 0),
+        _rule(5, "ncp-qa-deny-dns", 0, 0),
+    ]
+    device = [
+        _rule(1, "sandbox-test", "disable", "deny"),
+        _rule(2, "sandbox-test-2", "disable", "deny"),
+        _rule(3, "sandbox-check", "disable", "deny"),
+        _rule(4, "block-suspicious-ips", "enable", "deny"),
+        _rule(5, "SJC-MUM-out", "enable", "accept"),
+        _rule(6, "SJC-MUM-in", "enable", "accept"),
+        _rule(7, "SJC-MUM-deny-demo", "enable", "deny"),
+    ]
+    compared = compare_policies(package, device)
+    assert compared["match"] is False
+    assert compared["summary"] == "1 only in package, 3 only on firewall, 0 differ, 4 identical"
+    assert [row["name"] for row in compared["only_in_package"]] == ["ncp-qa-deny-dns"]
+    assert [row["name"] for row in compared["only_on_device"]] == [
+        "SJC-MUM-out",
+        "SJC-MUM-in",
+        "SJC-MUM-deny-demo",
+    ]
+    assert compared["different"] == []
