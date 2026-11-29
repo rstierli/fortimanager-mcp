@@ -6,6 +6,9 @@ from fortimanager_mcp.tools.device_insight_summary import (
     interface_index_map,
     latest_patch,
     static_gateways,
+    build_device_overview,
+    interface_link_counts,
+    summarize_device_ha,
     summarize_device_licenses,
     summarize_neighbors,
     topology_mermaid,
@@ -170,6 +173,36 @@ def test_device_license_rows_copy_dates_and_flatten_contracts():
     assert "serial" not in by_name
     assert summary["expired"] == ["antivirus", "forticare.support.hardware"]
     assert summary["expired_count"] == 2
+
+
+def test_device_overview_keeps_only_the_answer_fields():
+    overview = build_device_overview(
+        {
+            "name": "fgt-lab-29",
+            "ip": "10.20.11.29",
+            "sn": "FGVM123",
+            "platform_str": "FortiGate-VM64",
+            "firmware_version": "7.0.12 build 0523",
+            "conn_status": "up",
+            "conf_status": "in_sync",
+            "latitude": "37.3",
+            "longitude": "-121.9",
+            "mgmt_uuid": "abc",
+        },
+        {"cpu": {"utilization_percent": 3.0}, "sessions": {"current": 31}},
+        interface_link_counts(
+            {"wan1": {"name": "wan1", "link": True}, "dmz": {"name": "dmz", "link": False}}
+        ),
+        summarize_device_ha({"mode": "a-p", "group-name": "lab", "priority": 128, "password": "secret"}),
+    )
+    assert overview["identity"]["firmware_version"] == "7.0.12 build 0523"
+    assert overview["identity"]["conn_status"] == "up"
+    assert "latitude" not in overview["identity"]
+    assert "mgmt_uuid" not in overview["identity"]
+    assert overview["interfaces"] == {"up": 1, "down": 1, "total": 2}
+    assert overview["ha"] == {"mode": "a-p", "group_name": "lab", "priority": 128}
+    assert "password" not in overview["ha"]
+    assert summarize_device_ha({"mode": 2}) is None
 
 
 def test_healthy_device_has_no_alerts():

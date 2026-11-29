@@ -380,6 +380,87 @@ def evaluate_alerts(
     return findings
 
 
+def interface_link_counts(monitor_interfaces: Any) -> dict[str, int]:
+    """How many interfaces are up or down. Not the interface list."""
+    if isinstance(monitor_interfaces, dict):
+        items = list(monitor_interfaces.values())
+    elif isinstance(monitor_interfaces, list):
+        items = monitor_interfaces
+    else:
+        items = []
+    up = down = 0
+    for iface in items:
+        if not isinstance(iface, dict):
+            continue
+        if iface.get("link"):
+            up += 1
+        else:
+            down += 1
+    return {"up": up, "down": down, "total": up + down}
+
+
+def summarize_device_ha(ha: Any) -> dict[str, Any] | None:
+    """FortiGate HA mode when the firewall already returned it as text.
+
+    A numeric mode is omitted. Guessing active-passive from an integer
+    would invent the cluster state.
+    """
+    item = ha[0] if isinstance(ha, list) and ha else ha
+    if isinstance(item, dict) and isinstance(item.get("results"), dict):
+        item = item["results"]
+    if not isinstance(item, dict):
+        return None
+    summary: dict[str, Any] = {}
+    mode = item.get("mode")
+    group = item.get("group_name") or item.get("group-name")
+    priority = item.get("priority")
+    if isinstance(mode, str) and mode.strip():
+        summary["mode"] = mode.strip()
+    if isinstance(group, str) and group.strip():
+        summary["group_name"] = group.strip()
+    if isinstance(priority, int):
+        summary["priority"] = priority
+    return summary or None
+
+
+_OVERVIEW_IDENTITY = (
+    "name",
+    "ip",
+    "sn",
+    "platform_str",
+    "firmware_version",
+    "conn_status",
+    "conf_status",
+    "db_status",
+    "dev_status",
+)
+
+
+def build_device_overview(
+    record: dict[str, Any] | None,
+    performance: dict[str, Any] | None,
+    link_counts: dict[str, int] | None,
+    ha: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The fields a device-details answer uses, and nothing else.
+
+    Latitude, mgmt_uuid, and the rest of the FortiManager device record
+    stay out so they are not resent on later rounds (NCP-4395).
+    """
+    source = record if isinstance(record, dict) else {}
+    identity = {
+        key: source[key]
+        for key in _OVERVIEW_IDENTITY
+        if source.get(key) not in (None, "")
+    }
+    return {
+        "identity": identity,
+        "performance": performance,
+        "interfaces": link_counts,
+        "ha": ha,
+    }
+
+
 def alert_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
     counts = {"high": 0, "medium": 0, "low": 0}
     for item in findings:

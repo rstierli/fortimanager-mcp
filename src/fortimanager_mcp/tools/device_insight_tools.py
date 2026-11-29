@@ -16,10 +16,13 @@ from fortimanager_mcp.tools.device_health_summary import (
 )
 from fortimanager_mcp.tools.device_insight_summary import (
     alert_counts,
+    build_device_overview,
     evaluate_alerts,
     interface_index_map,
+    interface_link_counts,
     latest_patch,
     static_gateways,
+    summarize_device_ha,
     summarize_device_licenses,
     summarize_neighbors,
     topology_mermaid,
@@ -34,6 +37,22 @@ from fortimanager_mcp.utils.errors import client_safe_error
 from fortimanager_mcp.utils.validation import validate_adom, validate_device_name
 
 logger = logging.getLogger(__name__)
+
+_OVERVIEW_FIELDS = [
+    "name",
+    "ip",
+    "sn",
+    "platform_str",
+    "os_ver",
+    "mr",
+    "patch",
+    "build",
+    "conn_status",
+    "conf_status",
+    "db_status",
+    "dev_status",
+]
+
 
 _DEVICE_FIELDS = [
     "name",
@@ -142,6 +161,86 @@ async def get_device_topology(
         }
     except Exception as e:
         logger.error("Failed to get topology for %s: %s", device, e)
+        msg, code = client_safe_error(e)
+        return {"status": "error", "message": msg, "error_code": code}
+
+
+@mcp.tool()
+async def get_device_overview(
+    adom: str | None = None,
+    device: str | None = None,
+) -> dict[str, Any]:
+    """One read for a FortiGate details question.
+
+    Returns identity, firmware, connection and sync, CPU, memory, sessions,
+    uptime, HA mode, and how many interfaces are up or down. It does not
+    return the full device record, the interface list, policies, or licenses.
+
+    Args:
+        adom: ADOM name (default: root)
+        device: FortiManager device name
+
+    Returns:
+        identity, performance, interface counts, and HA. Checks that could
+        not run are listed under unavailable.
+    """
+    adom = adom or get_default_adom()
+    try:
+        adom = validate_adom(adom)
+        device = validate_device_name(device or "")
+        record = await _get_client().get(
+            f"/dvmdb/adom/{adom}/device/{device}",
+            fields=_OVERVIEW_FIELDS,
+        )
+        if not isinstance(record, dict) or not record:
+            return {"status": "error", "message": f"Device {device} not found in ADOM {adom}"}
+        record = decode_device_status(record)
+        unavailable: list[str] = []
+
+        performance, perf_err = await _proxy_results(
+            "/api/v2/monitor/system/performance/status", adom, device
+        )
+        usage, usage_err = await _proxy_results(
+            "/api/v2/monitor/system/resource/usage", adom, device
+        )
+        ui_state, _ui_err = await _proxy_results("/api/v2/monitor/web-ui/state", adom, device)
+        if perf_err:
+            unavailable.append("CPU and memory")
+            perf = None
+        else:
+            perf = summarize_performance(
+                performance,
+                None if usage_err else usage,
+                None if _ui_err else ui_state,
+            )
+
+        interfaces, if_err = await _proxy_results(INTERFACE_MONITOR_RESOURCE, adom, device)
+        if if_err:
+            unavailable.append("interface counts")
+            links = None
+        else:
+            links = interface_link_counts(interfaces)
+
+        ha_raw, ha_err = await _proxy_results("/api/v2/cmdb/system/ha", adom, device)
+        if ha_err:
+            unavailable.append("HA")
+            ha = None
+        else:
+            ha = summarize_device_ha(ha_raw)
+
+        return {
+            "status": "success",
+            "device": device,
+            "adom": adom,
+            **build_device_overview(record, perf, links, ha),
+            "unavailable": unavailable,
+            "note": (
+                "Device details in one read. Interface names, policies, licenses, "
+                "and logs are separate calls and are not included here."
+            ),
+        }
+    except Exception as e:
+        logger.error("Failed to get overview for %s: %s", device, e)
         msg, code = client_safe_error(e)
         return {"status": "error", "message": msg, "error_code": code}
 
