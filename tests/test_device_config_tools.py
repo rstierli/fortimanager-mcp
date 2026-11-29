@@ -312,7 +312,7 @@ class TestUpdateDeviceDhcpServer:
         Measured on FortiManager 8.0.2 with a model device: an update that
         sends dns-server1 alone leaves dns-server2 and dns-server3 as they
         were stored, and an update that sends 0.0.0.0 for a slot clears it.
-        The fourth slot is from the FortiOS CLI reference, not measured.
+        A scope there has a fourth slot, and a write to it is accepted.
         """
         data = await self._sent_for(mock_client, mock_fmg_instance, ["192.0.2.53"])
 
@@ -1065,6 +1065,115 @@ class TestTheRadioModeIsReadByName:
         assert result.get("success") is True
         assert "already assigned" in result["message"]
         mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("switch_to_manual", [False, True])
+    async def test_a_monitor_radio_is_refused_whatever_is_asked(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock, switch_to_manual: bool
+    ) -> None:
+        """A monitor radio stores no vap-all (seen on 8.0.2) and serves no SSID.
+
+        Without the mode check it read as a tunnel radio: refused with the
+        wrong reason, and with switch_to_manual written to as manual.
+        """
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"mode": 3, "band": 1}},
+            {"radio-1": {"mode": "monitor", "band": ["802.11ax-5G"]}},
+            switch_to_manual=switch_to_manual,
+        )
+
+        assert result["error_code"] == "validation_error"
+        assert "mode 'monitor'" in result["error"]
+        assert "switch_to_manual" not in result["error"]
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_switch_names_what_the_radio_broadcasts_afterwards(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        """A list left from an earlier manual setup goes live again with the switch."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"mode": 1, "vap-all": 72, "vaps": ["old-guest"]}},
+            {"radio-1": {"mode": "ap", "vap-all": "tunnel", "vaps": ["old-guest"]}},
+            switch_to_manual=True,
+        )
+
+        assert result.get("success") is True
+        assert "radio-1: old-guest, TEST" in result["warning"]
+        assert mock_fmg_instance.update.call_args.kwargs["data"]["radio-1"]["vaps"] == [
+            "old-guest",
+            "TEST",
+        ]
+
+
+class TestTheSixGhzGuardReadsNames:
+    """On FortiManager 8.0.2 a plain read returns a radio's band as a bit mask
+    and a VAP's security as a code; by name the band is a list with one entry
+    per standard (["802.11ax-6G", "802.11be-6G"]). The guard read neither, so
+    it never fired. Codes here are made up; the names are the 8.0.2 ones."""
+
+    CODED = {"radio-3": {"mode": 1, "vap-all": 4, "band": 136314880}}
+    NAMED = {"radio-3": {"mode": "ap", "vap-all": "manual", "band": ["802.11ax-6G", "802.11be-6G"]}}
+
+    async def _assign(
+        self,
+        mock_client: FortiManagerClient,
+        mock_fmg_instance: MagicMock,
+        security_by_name: str,
+    ) -> dict[str, Any]:
+        def read(url: str, *_: Any, **__: Any) -> tuple[int, dict[str, Any]]:
+            by_name = mock_fmg_instance.verbose is True
+            if "/wireless-controller/vap/" in url:
+                return 0, {"name": "guest", "security": security_by_name if by_name else 23}
+            return 0, {"name": "AP-profile", **(self.NAMED if by_name else self.CODED)}
+
+        mock_fmg_instance.verbose = False
+        mock_fmg_instance.get.side_effect = read
+        mock_fmg_instance.update.return_value = (0, {"name": "AP-profile"})
+        with patch.object(device_config_tools, "get_fmg_client", return_value=mock_client):
+            result: dict[str, Any] = await device_config_tools.assign_vap_to_wtp_profile(
+                device="FGT-01", profile="AP-profile", vap="guest", radios=[3]
+            )
+        return result
+
+    @pytest.mark.asyncio
+    async def test_a_wpa2_vap_on_a_6ghz_radio_read_as_codes_is_refused(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        result = await self._assign(mock_client, mock_fmg_instance, "wpa2-only-personal")
+
+        assert result.get("error_code") == "validation_error"
+        assert "wpa2-only-personal" in result["error"]
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_wpa3_vap_on_a_6ghz_radio_read_as_codes_is_staged(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        result = await self._assign(mock_client, mock_fmg_instance, "wpa3-sae")
+
+        assert result.get("success") is True
+        assert "warning" not in result
+
+    @pytest.mark.parametrize(
+        ("band", "six"),
+        [
+            ("802.11ax-6G", True),
+            (["802.11ax-6G"], True),
+            (["802.11ax-6G", "802.11be-6G"], True),
+            (["802.11a", "802.11n-5G", "802.11ac-5G", "802.11ax-5G", "802.11be-5G"], False),
+            (["802.11g", "802.11n-2G"], False),
+            (136314880, False),
+            (None, False),
+        ],
+        ids=["7.2-string", "one-item", "8.0-list", "5g-list", "2g-list", "code", "absent"],
+    )
+    def test_a_band_is_six_ghz_by_name_in_every_shape(self, band: Any, six: bool) -> None:
+        assert device_config_tools._is_six_ghz({"band": band}) is six
 
 
 class TestListDeviceWtpProfiles:
