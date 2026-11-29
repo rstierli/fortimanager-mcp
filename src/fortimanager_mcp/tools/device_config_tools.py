@@ -365,6 +365,12 @@ async def list_device_dhcp_servers(
         return {"error": msg, "error_code": code}
 
 
+#: DNS server slots of a DHCP scope: dns-server1 to dns-server4 in the FortiOS
+#: CLI reference (6.2 and later) and in every FortiManager schema from 7.2.11
+#: to 8.0.2; a write to the fourth is accepted on 8.0.2.
+_DNS_SERVER_SLOTS = 4
+
+
 @mcp.tool()
 async def create_device_dhcp_server(
     device: str,
@@ -387,7 +393,7 @@ async def create_device_dhcp_server(
         netmask: Scope netmask (e.g. "255.255.255.0")
         default_gateway: Gateway handed to clients (defaults to the
             interface address if omitted, per FortiOS behavior)
-        dns_servers: Up to three DNS servers to hand out; omitted means the
+        dns_servers: Up to four DNS servers to hand out; omitted means the
             device's system DNS is used (dns-service default)
         lease_time: Lease time in seconds
         vdom: VDOM the scope lives in (default "root")
@@ -414,9 +420,10 @@ async def create_device_dhcp_server(
         if default_gateway is not None:
             data["default-gateway"] = validate_ipv4_address(default_gateway)
         if dns_servers:
-            if len(dns_servers) > 3:
+            if len(dns_servers) > _DNS_SERVER_SLOTS:
                 raise ValidationError(
-                    f"dns_servers accepts at most 3 entries, got {len(dns_servers)}"
+                    f"dns_servers accepts at most {_DNS_SERVER_SLOTS} entries, "
+                    f"got {len(dns_servers)}"
                 )
             data["dns-service"] = "specify"
             for i, server in enumerate(dns_servers, start=1):
@@ -623,6 +630,12 @@ async def create_device_on_demand_sniffer(
         return {"error": msg, "error_code": code}
 
 
+#: What FortiOS stores in a DNS server slot of a DHCP scope that is not set.
+#: A value written to a device's configuration, not an address this server
+#: binds to, which is what bandit's B104 takes the literal for.
+_UNSET_DNS_SERVER = "0.0.0.0"  # nosec B104
+
+
 @mcp.tool()
 async def update_device_dhcp_server(
     device: str,
@@ -647,7 +660,11 @@ async def update_device_dhcp_server(
         end_ip: New last address of the lease range
         netmask: New scope netmask
         default_gateway: New gateway handed to clients
-        dns_servers: Up to three DNS servers; replaces the served set
+        dns_servers: Up to four DNS servers. The list replaces the served
+            set: the servers given are written in order and the remaining
+            slots are cleared. An empty list switches the scope back to the
+            device's system DNS (dns-service default), as create does when
+            no server is given. Omitted, DNS is left as it is.
         lease_time: New lease time in seconds
         vdom: VDOM the scope lives in (default "root")
 
@@ -677,13 +694,26 @@ async def update_device_dhcp_server(
         if default_gateway is not None:
             data["default-gateway"] = validate_ipv4_address(default_gateway)
         if dns_servers is not None:
-            if len(dns_servers) > 3:
+            if len(dns_servers) > _DNS_SERVER_SLOTS:
                 raise ValidationError(
-                    f"dns_servers accepts at most 3 entries, got {len(dns_servers)}"
+                    f"dns_servers accepts at most {_DNS_SERVER_SLOTS} entries, "
+                    f"got {len(dns_servers)}"
                 )
-            data["dns-service"] = "specify"
-            for i, server in enumerate(dns_servers, start=1):
-                data[f"dns-server{i}"] = validate_ipv4_address(server)
+            if dns_servers:
+                data["dns-service"] = "specify"
+                # Every slot is written. FortiManager keeps a slot the
+                # update does not name, so a shorter list left the old
+                # servers 2 and 3 in place and they were still handed out.
+                # 0.0.0.0 clears a slot. Both measured on FortiManager 8.0.2
+                # with a model device (#139), for slots 1 to 3.
+                slots = [validate_ipv4_address(server) for server in dns_servers]
+                slots += [_UNSET_DNS_SERVER] * (_DNS_SERVER_SLOTS - len(slots))
+                for i, server in enumerate(slots, start=1):
+                    data[f"dns-server{i}"] = server
+            else:
+                # No server: back to the device's own DNS, as on create.
+                # "specify" with no server changed nothing (measured).
+                data["dns-service"] = "default"
         if lease_time is not None:
             data["lease-time"] = lease_time
 
@@ -791,18 +821,19 @@ _VAP_6GHZ_KNOWN_GOOD = frozenset({"wpa3-sae", "owe"})
 _SIX_GHZ_BAND_MARK = "6g"
 
 
-def _radio_band(radio: dict[str, Any]) -> str | None:
-    """A radio's band as a string, or None when it cannot be determined.
+def _radio_bands(radio: dict[str, Any]) -> list[str]:
+    """A radio's bands by name, or an empty list when they cannot be determined.
 
-    FortiManager omits fields at their default and stores some scalars as
-    one-element lists (``channel`` is documented that way in this module and
-    ``vaps`` arrives as a list), so neither absence nor a list shape means
-    the response is malformed.
+    The 7.2 schema has ``band`` as one string; from 7.4 on it is a list, and
+    a radio on FortiManager 8.0.2 names every standard it serves
+    (``["802.11ax-6G", "802.11be-6G"]``). A plain read returns the field as
+    an integer bit mask instead of names, which says nothing here: read the
+    profile by name first (see ``_by_name``). FortiManager omits fields at
+    their default, so absence does not mean the response is malformed.
     """
     band = radio.get("band")
-    if isinstance(band, list):
-        band = band[0] if len(band) == 1 else None
-    return band if isinstance(band, str) and band.strip() else None
+    bands = band if isinstance(band, list) else [band]
+    return [b for b in bands if isinstance(b, str) and b.strip()]
 
 
 def _is_six_ghz(radio: dict[str, Any]) -> bool:
@@ -814,8 +845,40 @@ def _is_six_ghz(radio: dict[str, Any]) -> bool:
     Treating unknown as 6 GHz would refuse the majority workflow. The guard
     is early warning; the install is the real gate and it tells the truth.
     """
-    band = _radio_band(radio)
-    return band is not None and _SIX_GHZ_BAND_MARK in band.lower()
+    return any(_SIX_GHZ_BAND_MARK in band.lower() for band in _radio_bands(radio))
+
+
+def _has_codes(obj: Any, keys: tuple[str, ...]) -> bool:
+    """Did any of these enum keys come back as an integer code, not a name?"""
+    return isinstance(obj, dict) and any(
+        isinstance(obj.get(k), int)
+        or (isinstance(obj.get(k), list) and any(isinstance(v, int) for v in obj[k]))
+        for k in keys
+    )
+
+
+def _first(reply: Any) -> dict[str, Any]:
+    """A single-object read as a dict (FortiManager sometimes wraps it in a list)."""
+    if isinstance(reply, list):
+        reply = reply[0] if reply else {}
+    return reply if isinstance(reply, dict) else {}
+
+
+#: Radio enum fields the VAP assignment reads, and needs by name.
+_RADIO_ENUM_KEYS = ("mode", "vap-all", "band")
+
+
+def _stored_vaps(radio: Any) -> list[str]:
+    """A radio's manual VAP list as stored (a bare string is a one-item list)."""
+    vaps = radio.get("vaps") if isinstance(radio, dict) else None
+    if isinstance(vaps, str):
+        vaps = [vaps]
+    return [str(v) for v in vaps or []]
+
+
+def _with_vap(vaps: list[str], vap: str) -> list[str]:
+    """The list with ``vap`` appended, unless it is in it already."""
+    return vaps if vap in vaps else [*vaps, vap]
 
 
 async def _check_six_ghz_vap(
@@ -839,9 +902,13 @@ async def _check_six_ghz_vap(
 
     The VAP object carries encrypted credential blobs, so only ``security``
     is read out of it and the object itself is never logged or echoed.
+
+    Read by name: a plain read returns ``security`` as an integer code
+    (``26`` for ``wpa3-sae`` on FortiManager 8.0.2), which matched neither
+    tier and turned every refusal into a warning.
     """
     try:
-        stored = await client.get_device_vap(device=device, vdom=vdom, name=vap)
+        stored = await client.get_device_vap(device=device, vdom=vdom, name=vap, verbose=True)
     except Exception as exc:  # noqa: BLE001 - any read failure warns, never refuses
         logger.warning(f"could not read VAP '{vap}' to check 6 GHz security: {exc}")
         return None, (
@@ -1060,12 +1127,21 @@ async def assign_vap_to_wtp_profile(
     vap: str,
     radios: list[int] | None = None,
     vdom: str = "root",
+    switch_to_manual: bool = False,
 ) -> dict[str, Any]:
     """Add a VAP (SSID) to a FortiAP profile's radios so it gets broadcast.
 
-    Reads the profile, appends the VAP to each selected radio's manual VAP
-    list, and switches that radio's vap-all mode to "manual" (the mode that
-    honors an explicit list). VAPs already present are left in place.
+    Reads the profile and appends the VAP to each selected radio's manual VAP
+    list. VAPs already in that list are left in place.
+
+    A radio only honors its list in vap-all mode "manual". In "tunnel" or
+    "bridge" mode it broadcasts every SSID of that mode by itself, and
+    switching it to manual stops all of them except the ones in its list,
+    with the next install. So a radio that is not in manual mode is refused
+    unless switch_to_manual is set: nothing is written for any radio, and the
+    error names the radios and their mode. With it, the warning names what
+    each switched radio broadcasts after the install. A radio that is not in
+    AP mode (monitor, sniffer, SAM, disabled) serves no SSID and is refused.
 
     Args:
         device: Managed device name
@@ -1073,9 +1149,15 @@ async def assign_vap_to_wtp_profile(
         vap: VAP object name to broadcast
         radios: Radios to add the SSID to, from 1-3 (default [1, 2])
         vdom: VDOM the profile lives in (default "root")
+        switch_to_manual: Also switch a selected radio that is in tunnel or
+            bridge mode (or has no mode stored) to manual. Every SSID that
+            mode was broadcasting on the radio stops with the next install,
+            except the VAPs in its list. Check what the radio serves first
+            (list_device_vaps). Default False.
 
     Returns:
-        Update result listing the radios changed
+        Update result listing the radios changed. With switch_to_manual, a
+        "warning" names the radios that left tunnel or bridge mode.
     """
     client = get_fmg_client()
     if not client:
@@ -1109,6 +1191,70 @@ async def assign_vap_to_wtp_profile(
                 "error_code": "not_found",
             }
 
+        # FortiManager returns an enum as an integer code unless the read
+        # asks for names. On 8.0.2 a radio's mode, vap-all and band all come
+        # back as codes on a plain read (measured on a live FortiAP profile:
+        # vap-all 2/3/4 for tunnel/bridge/manual, band as a bit mask). The
+        # checks below need names, so when a selected radio carries a code
+        # the profile is read once more by name. The plain read stays the
+        # source of what is written back.
+        by_name = stored
+        if any(_has_codes(stored.get(f"radio-{n}"), _RADIO_ENUM_KEYS) for n in radios):
+            by_name = _first(
+                await client.get_device_wtp_profile(
+                    device=device, vdom=vdom, name=profile, verbose=True
+                )
+            )
+        named: dict[int, dict[str, Any]] = {}
+        for n in radios:
+            radio_by_name = by_name.get(f"radio-{n}")
+            named[n] = radio_by_name if isinstance(radio_by_name, dict) else {}
+
+        # Only a radio in AP mode serves SSIDs. A monitor, sniffer, SAM or
+        # disabled radio stores no vap-all at all (seen for monitor on
+        # 8.0.2), and writing manual onto it would report success for a VAP
+        # that is never broadcast. Refused whatever switch_to_manual says. A
+        # radio with no mode stored counts as AP: FortiManager omits fields
+        # at their default, and an AP radio is the default.
+        not_ap = {n: r.get("mode") for n, r in named.items() if r.get("mode") not in (None, "ap")}
+        if not_ap:
+            which = ", ".join(f"radio-{n} (mode '{m}')" for n, m in sorted(not_ap.items()))
+            return {
+                "error": (
+                    f"{which} of profile '{profile}' not an AP radio, so it broadcasts "
+                    f"no SSID and '{vap}' cannot be added to it. Nothing was changed. "
+                    "Select only radios in AP mode."
+                ),
+                "error_code": "validation_error",
+            }
+
+        # A radio in tunnel or bridge mode broadcasts every SSID of that mode
+        # by itself. Going to manual with a list that holds the new VAP stops
+        # all the others with the next install (#139). Refused for the whole
+        # call unless asked for: a warning in a result is too easy to miss,
+        # and a partial write would be a silent change of scope. An AP radio
+        # with no vap-all stored counts as not manual: the mode is not known,
+        # and FortiOS's default is tunnel.
+        modes = {n: r.get("vap-all") for n, r in named.items()}
+        not_manual: dict[int, str] = {}
+        for n in radios:
+            mode = modes[n]
+            if mode != "manual":
+                not_manual[n] = f"vap-all '{mode}'" if mode else "no vap-all mode stored"
+        leaving = ", ".join(f"radio-{n} ({what})" for n, what in sorted(not_manual.items()))
+        if not_manual and not switch_to_manual:
+            return {
+                "error": (
+                    f"{leaving} of profile '{profile}' not in manual mode. A radio in "
+                    "tunnel or bridge mode broadcasts every SSID of that mode by itself. "
+                    f"Adding '{vap}' would switch it to manual, where only the VAPs in its "
+                    "list are broadcast, so every other SSID it serves now would stop with "
+                    "the next install. Nothing was changed. Check what the radio serves "
+                    "(list_device_vaps), then pass switch_to_manual=True to do it."
+                ),
+                "error_code": "validation_error",
+            }
+
         # 6 GHz radios are WPA3-only, so a VAP with the wrong security mode
         # is rejected at install time, possibly bundled with unrelated
         # changes. Check before staging anything, and refuse the WHOLE call
@@ -1119,11 +1265,7 @@ async def assign_vap_to_wtp_profile(
         # not determine the band -- the schema offers the 6 GHz bands on
         # every index, and the maintainer retracted the opposite claim on #47
         # after checking a live 120G.
-        six_ghz = {
-            n
-            for n in radios
-            if isinstance(stored.get(f"radio-{n}"), dict) and _is_six_ghz(stored[f"radio-{n}"])
-        }
+        six_ghz = {n for n in radios if _is_six_ghz(named[n])}
         warning: str | None = None
         if six_ghz:
             # Only reached when a targeted radio really is 6 GHz, so the
@@ -1131,19 +1273,31 @@ async def assign_vap_to_wtp_profile(
             refusal, warning = await _check_six_ghz_vap(client, device, vdom, vap, sorted(six_ghz))
             if refusal:
                 return refusal
+        if not_manual:
+            # Name what each radio will broadcast, not only what stops. A
+            # switch to tunnel through FortiManager clears the radio's list
+            # (8.0.2), but a profile written another way may still carry one,
+            # and it goes live again with the switch.
+            lists = "; ".join(
+                f"radio-{n}: {', '.join(_with_vap(_stored_vaps(stored.get(f'radio-{n}')), vap))}"
+                for n in sorted(not_manual)
+            )
+            switched = (
+                f"{leaving} switched to manual, as asked. Every SSID that mode was "
+                "broadcasting on the radio stops with the next install, except the VAPs "
+                f"now in its list. After the install it broadcasts only these: {lists}."
+            )
+            warning = f"{warning} {switched}" if warning else switched
 
         data: dict[str, Any] = {}
         for radio_num in radios:
             key = f"radio-{radio_num}"
             radio = stored.get(key)
             radio = radio if isinstance(radio, dict) else {}
-            vaps = radio.get("vaps") or []
-            if isinstance(vaps, str):
-                vaps = [vaps]
-            vaps = [str(v) for v in vaps]
-            if vap in vaps and radio.get("vap-all") == "manual":
+            vaps = _stored_vaps(radio)
+            if vap in vaps and modes[radio_num] == "manual":
                 continue
-            merged = vaps if vap in vaps else [*vaps, vap]
+            merged = _with_vap(vaps, vap)
             # Carry the rest of the radio object through. This is a
             # read-modify-write, and writing back only the two keys we
             # touched discards everything else we just read: band,
