@@ -929,3 +929,29 @@ async def test_lost_locks_say_whether_fortimanager_confirmed_the_end(
     else:
         assert result["message"] == UNCONFIRMED
     assert adom_locks.held_locks() == []
+
+
+async def test_a_retry_of_a_request_sent_on_the_session_that_lost_the_locks_is_refused(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read went out on the ended session and got no answer, so it waits to
+    be retried. Meanwhile another call finds the session ended with a lock
+    on record, and its result names the lock. The retry is refused too: the
+    read's caller has not been told."""
+    tool_client("session", monkeypatch)
+    await lock_then_end(fmg)
+    fmg.instead[("session-1", "/sys/ha/status")] = None
+    mark = len(fmg.sent)
+
+    commit, read = await asyncio.gather(
+        system_tools.commit_adom("lab"), system_tools.get_ha_status()
+    )
+
+    assert commit["error_code"] == "adom_lock_error", commit
+    assert read["error_code"] == "adom_lock_error", read
+    assert "'lab'" in read["message"]
+    assert fmg.sent[mark:] == [
+        ("exec", "/dvmdb/adom/lab/workspace/commit", "session-1"),
+        ("get", "/sys/ha/status", "session-1"),
+        *ENDED_UNDER,
+    ]

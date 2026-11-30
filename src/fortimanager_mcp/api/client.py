@@ -963,7 +963,7 @@ class FortiManagerClient:
             return await factory()
         # Nothing goes out while ADOM locks lost with a session are untold,
         # not even a connect (_relogin_if_ended).
-        self._refuse_if_locks_lost(sent=False)
+        self._refuse_if_locks_lost(sent_on=None)
         sleeper = sleep or asyncio.sleep
         if self.connect_on_demand:
             # Outside the retry loop: one connect attempt per call, not one per retry.
@@ -971,14 +971,15 @@ class FortiManagerClient:
         retries_left = self.max_retries
         reconnect_left = 1
         attempt = 0
-        sent = False
+        sent_on: int | None = None
         while True:
-            # Also before a retry: another call may have lost the locks since.
-            self._refuse_if_locks_lost(sent=sent)
-            sent = True
+            # Also before a retry: another call may have lost the locks since,
+            # maybe with the session this request went out on.
+            self._refuse_if_locks_lost(sent_on=sent_on)
             # The session the request goes out on. A -11 from a session that
             # a concurrent call has replaced since is retried unprobed.
             generation = self._reconnect_generation
+            sent_on = generation
             try:
                 result = await factory()
             except Exception as exc:
@@ -1084,10 +1085,7 @@ class FortiManagerClient:
         refused even after that: its caller has not been told.
         """
         async with self._reconnect_lock:
-            lost = self._lost_locks
-            if lost is not None and (not lost.told or lost.generation == generation):
-                lost.told = False
-                raise lost.error(sent=True)
+            self._refuse_if_locks_lost(sent_on=generation)
             if self._reconnect_generation != generation:
                 return True
             failed = self._failed_relogin
@@ -1142,11 +1140,18 @@ class FortiManagerClient:
                 raise lost.error(sent=True)
             return True
 
-    def _refuse_if_locks_lost(self, *, sent: bool) -> None:
-        """Raise the lost ADOM locks until a caller has been told of them."""
+    def _refuse_if_locks_lost(self, *, sent_on: int | None) -> None:
+        """Raise the lost ADOM locks until a caller has been told of them.
+
+        ``sent_on`` is the reconnect generation an earlier attempt of this
+        request went out under, if any. A request that went out on the
+        session that lost the locks is refused even after another caller was
+        told: its own caller has not been.
+        """
         lost = self._lost_locks
-        if lost is not None and not lost.told:
-            raise lost.error(sent=sent)
+        if lost is not None and (not lost.told or lost.generation == sent_on):
+            lost.told = False
+            raise lost.error(sent=sent_on is not None)
 
     async def _session_answers(self, fmg: FortiManager) -> bool | None:
         """Whether the session of ``fmg`` answers ``GET /sys/status``.
