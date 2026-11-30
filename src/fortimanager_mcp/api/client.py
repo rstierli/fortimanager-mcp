@@ -16,8 +16,10 @@ from requests import Response
 from requests.exceptions import ConnectTimeout as RequestsConnectTimeout
 from urllib3.exceptions import ConnectTimeoutError, MaxRetryError
 
+from fortimanager_mcp.utils.adom_locks import held_locks, record_unlock
 from fortimanager_mcp.utils.config import Settings
 from fortimanager_mcp.utils.errors import (
+    ADOMLockError,
     AuthenticationError,
     ConnectionError,
     FortiManagerMCPError,
@@ -118,6 +120,16 @@ def _is_bare_envelope(result: Any) -> bool:
     apart.
     """
     return isinstance(result, dict) and "status" in result and set(result) <= {"status", "url"}
+
+
+def _locks_lost(adoms: list[str]) -> str:
+    """What the caller is told when an ended session held ADOM locks."""
+    names = ", ".join(f"'{adom}'" for adom in adoms)
+    return (
+        "The FortiManager session ended, and the ADOM locks held through it ended "
+        f"with it: {names}. Changes in these ADOMs that were not committed are gone. "
+        "This request was not sent again."
+    )
 
 
 class FortiManagerClient:
@@ -534,9 +546,11 @@ class FortiManagerClient:
             # a dropped session): raise rather than send the real request to a
             # guessed endpoint and wait out the same timeout a second time.
             # A rejected login too: the real request would log in once more.
-            if isinstance(e, ConnectionError | AuthenticationError) or self._is_transient_error(
-                e, verb="get"
-            ):
+            # And ADOM locks lost with an ended session: the caller must hear
+            # of them (_relogin_if_ended).
+            if isinstance(
+                e, ConnectionError | AuthenticationError | ADOMLockError
+            ) or self._is_transient_error(e, verb="get"):
                 raise
             # Do NOT cache the fallback: it says nothing about the version.
             # The next call probes again.
@@ -1010,6 +1024,11 @@ class FortiManagerClient:
         ``generation`` is the reconnect generation the denied request went out
         under. Concurrent calls share one probe and one login: a call that
         finds a newer generation retries on the new session unprobed.
+
+        An ADOM lock belongs to the session (measured on 8.0.2), so the locks
+        recorded as held ended with it. They leave the held-locks list, and
+        ADOMLockError names them in place of the retry, which may have needed
+        a lock. It does so also when the new login fails.
         """
         async with self._reconnect_lock:
             if self._reconnect_generation != generation:
@@ -1031,8 +1050,21 @@ class FortiManagerClient:
                 # request on it answers -11. One that only did not answer the
                 # probe is not left behind beside the new one.
                 await self._logout(old)
-            await self.connect()
+            lost = held_locks()
+            for adom in lost:
+                record_unlock(adom)
+            try:
+                await self.connect()
+            except Exception as e:
+                if lost:
+                    raise ADOMLockError(f"{_locks_lost(lost)} Logging in again failed: {e}") from e
+                raise
             self._reconnect_generation += 1
+            if lost:
+                raise ADOMLockError(
+                    f"{_locks_lost(lost)} A new session is logged in. "
+                    "Lock the ADOM again before changing it."
+                )
             return True
 
     async def _session_answers(self, fmg: FortiManager) -> bool:

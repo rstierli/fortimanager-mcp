@@ -18,7 +18,7 @@ import pytest
 import requests
 
 from fortimanager_mcp.api.client import FortiManagerClient
-from fortimanager_mcp.tools import system_tools
+from fortimanager_mcp.tools import script_tools, system_tools
 from fortimanager_mcp.utils import adom_locks
 from tests.appliance_wire import Wire, _response, new_client
 
@@ -346,3 +346,103 @@ async def test_concurrent_calls_on_an_ended_session_share_one_probe_and_one_logi
     assert sent.count(("exec", "sys/logout")) == 1
     assert sent.count(("exec", "sys/login/user")) == 1
     assert fmg.sent[mark:].count(("get", "/sys/ha/status", "session-2")) == 3
+
+
+#: What a tool answers when the ended session held ADOM locks.
+LOCKS_LOST = (
+    "The FortiManager session ended, and the ADOM locks held through it ended with it: "
+    "'branch', 'lab'. Changes in these ADOMs that were not committed are gone. "
+    "This request was not sent again."
+)
+
+
+async def test_locks_of_an_ended_session_are_reported_lost_and_not_retried(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The locks went with the session. The caller is told, they leave the
+    held-locks list, and the request is not sent again: it may need the lock.
+    The new session is logged in, so the next call needs no login."""
+    tool_client("session", monkeypatch)
+    for adom in ("lab", "branch"):
+        assert (await system_tools.lock_adom(adom))["status"] == "success"
+    fmg.ended.add("session-1")
+    mark = len(fmg.sent)
+
+    result = await system_tools.get_ha_status()
+
+    assert result == {
+        "status": "error",
+        "error_code": "adom_lock_error",
+        "message": LOCKS_LOST + " A new session is logged in. Lock the ADOM again before "
+        "changing it.",
+    }
+    assert adom_locks.held_locks() == []
+    assert fmg.sent[mark:] == ENDED_AND_RETRIED[:-1]
+
+    mark = len(fmg.sent)
+    result = await system_tools.get_ha_status()
+
+    assert result["status"] == "success", result
+    assert fmg.sent[mark:] == [("get", "/sys/ha/status", "session-2")]
+
+
+async def test_lost_locks_are_reported_when_the_new_login_fails(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool_client("session", monkeypatch)
+    for adom in ("lab", "branch"):
+        assert (await system_tools.lock_adom(adom))["status"] == "success"
+    fmg.ended.add("session-1")
+    fmg.login = (-22, "Login fail")
+
+    result = await system_tools.get_ha_status()
+
+    assert result == {
+        "status": "error",
+        "error_code": "adom_lock_error",
+        "message": LOCKS_LOST + " Logging in again failed: FortiManager login failed: Login fail",
+    }
+    assert adom_locks.held_locks() == []
+
+
+async def test_lost_locks_found_by_the_version_read_stop_a_script_call(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A script tool reads the FortiManager version first and falls back to the
+    7.0 endpoint when that read fails. When the read is the request that finds
+    the session ended, the lost locks go to the caller, and no script request
+    goes to a guessed endpoint."""
+    client = tool_client("session", monkeypatch)
+    monkeypatch.setattr(script_tools, "get_fmg_client", lambda: client)
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.ended.add("session-1")
+    mark = len(fmg.sent)
+
+    result = await script_tools.list_scripts(adom="root")
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["error"]
+    assert not [url for _, url, _ in fmg.sent[mark:] if "script" in url]
+    assert adom_locks.held_locks() == []
+
+
+async def test_a_probe_without_an_answer_drops_a_live_sessions_lock(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pinned as it is, an open question for the maintainer: no answer to the
+    probe counts as an ended session, also when the session was alive and
+    the -11 a denial. Here the logout reaches FortiManager and ends the live
+    session with its lock; the caller is told the lock is lost."""
+    tool_client("session", monkeypatch)
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.answers["/sys/ha/status"] = DENIED
+    fmg.instead[("session-1", "/sys/status")] = None
+    mark = len(fmg.sent)
+
+    result = await system_tools.get_ha_status()
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["message"]
+    assert adom_locks.held_locks() == []
+    assert fmg.sent[mark:] == ENDED_AND_RETRIED[:-1]
+    assert "session-1" in fmg.ended
