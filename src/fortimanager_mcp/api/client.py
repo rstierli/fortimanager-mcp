@@ -27,6 +27,7 @@ from fortimanager_mcp.utils.errors import (
     LostADOMLocksError,
     ResourceNotFoundError,
     ValidationError,
+    client_safe_error,
     parse_fmg_error,
 )
 from fortimanager_mcp.utils.errors import (
@@ -1117,7 +1118,8 @@ class FortiManagerClient:
                 self._last_connect_error = e
                 self._failed_connects += 1
                 if lost is not None:
-                    lost.outcome = f"Logging in again failed: {e}"
+                    # The text a tool shows for this failure, not FortiManager's.
+                    lost.outcome = f"Logging in again failed: {client_safe_error(e)[0]}"
                     raise lost.error(sent=True) from e
                 raise
             self._reconnect_generation += 1
