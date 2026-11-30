@@ -818,6 +818,9 @@ class FortiManagerClient:
                 self._last_connect_error = e
                 self._failed_connects += 1
                 raise
+            # A new session: a request that went out on an older one and got
+            # -11 is retried on it, not probed on it (_relogin_if_ended).
+            self._reconnect_generation += 1
 
     def _is_transient_error(self, exc: Exception, *, verb: str, read_only: bool = False) -> bool:
         """Classify whether an error is worth a bounded transient retry.

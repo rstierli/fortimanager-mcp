@@ -785,3 +785,42 @@ async def test_the_service_probe_stops_at_lost_locks(
 
     assert result["error_code"] == "adom_lock_error", result
     assert reads == ["ALL_TCP"]
+
+
+async def test_a_denial_from_the_ended_session_is_retried_on_a_newer_one(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call that found the session ended is cancelled before its logout.
+    A second call's request went out on the ended session; while its -11 is
+    on the way, a third call opens a new session. The second request was
+    never sent on the new session, so it is retried there, not read as a
+    denial on it."""
+    client = tool_client("session", monkeypatch)
+    await client.connect()
+    fmg.ended.add("session-1")
+    probe_reached, probe_release = threading.Event(), threading.Event()
+    fmg.paused["/sys/status"] = (probe_reached, probe_release)
+    mark = len(fmg.sent)
+
+    first = asyncio.create_task(system_tools.get_ha_status())
+    assert await asyncio.to_thread(probe_reached.wait, 5)
+    second = asyncio.create_task(system_tools.get_ha_status())
+    for _ in range(10):
+        await asyncio.sleep(0)
+    request_reached, request_release = threading.Event(), threading.Event()
+    del fmg.paused["/sys/status"]
+    fmg.paused["/sys/ha/status"] = (request_reached, request_release)
+    probe_release.set()
+    assert await asyncio.to_thread(request_reached.wait, 5)
+    del fmg.paused["/sys/ha/status"]
+    third = asyncio.create_task(system_tools.get_ha_status())
+    for _ in range(10):
+        await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    request_release.set()
+    results = await asyncio.gather(second, third)
+
+    assert [r["status"] for r in results] == ["success", "success"], results
+    assert ("get", "/sys/status", "session-2") not in fmg.sent[mark:]
