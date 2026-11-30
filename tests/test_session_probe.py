@@ -824,3 +824,41 @@ async def test_a_denial_from_the_ended_session_is_retried_on_a_newer_one(
 
     assert [r["status"] for r in results] == ["success", "success"], results
     assert ("get", "/sys/status", "session-2") not in fmg.sent[mark:]
+
+
+async def test_calls_waiting_on_a_rejected_new_login_share_it(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three calls meet the ended session at once and a fourth comes during
+    the new login, which FortiManager rejects. One login goes out and all
+    four get its error: a login each would pass FortiManager's default
+    lockout threshold of three. A call after the failure logs in itself."""
+    client = tool_client("session", monkeypatch)
+    await client.connect()
+    fmg.ended.add("session-1")
+    fmg.login = (-22, "Login fail")
+    reached, release = threading.Event(), threading.Event()
+    fmg.paused["sys/login/user"] = (reached, release)
+    mark = len(fmg.sent)
+
+    calls = [asyncio.create_task(system_tools.get_ha_status()) for _ in range(3)]
+    assert await asyncio.to_thread(reached.wait, 5)
+    calls.append(asyncio.create_task(system_tools.get_ha_status()))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    del fmg.paused["sys/login/user"]
+    release.set()
+    results = await asyncio.gather(*calls)
+
+    assert [r["error_code"] for r in results] == ["authentication_error"] * 4, results
+    assert methods_and_urls(fmg.sent[mark:]).count(("exec", "sys/login/user")) == 1
+
+    fmg.login = (0, "OK")
+    mark = len(fmg.sent)
+    result = await system_tools.get_ha_status()
+
+    assert result["status"] == "success", result
+    assert methods_and_urls(fmg.sent[mark:]) == [
+        ("exec", "sys/login/user"),
+        ("get", "/sys/ha/status"),
+    ]
