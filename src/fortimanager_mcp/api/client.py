@@ -434,6 +434,9 @@ class FortiManagerClient:
             self._connected = True
             self._ever_connected = True
             self._unreachable = False
+            # A session is open: a failed new login before it is no answer
+            # for a -11 on this one (_relogin_if_ended).
+            self._failed_relogin = None
             logger.info("Successfully connected to FortiManager")
 
         except AuthenticationError:

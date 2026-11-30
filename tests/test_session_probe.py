@@ -1099,3 +1099,31 @@ async def test_calls_waiting_on_a_failed_reconnect_share_it(
         ("get", "/sys/ha/status"),
         ("get", "/sys/status"),
     ]
+
+
+async def test_a_direct_connect_after_a_failed_new_login_leaves_no_stale_error(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new login after an ended session is rejected. A caller of the
+    client then connects with connect() itself (as ``async with`` does),
+    which opens a session at the same reconnect generation. A later -11 on
+    that live session gets a check of the session and is a denial, not the
+    old login error."""
+    client = tool_client("session", monkeypatch)
+    await client.connect()
+    fmg.ended.add("session-1")
+    fmg.login = (-22, "Login fail")
+    assert (await system_tools.get_ha_status())["error_code"] == "authentication_error"
+    fmg.login = (0, "OK")
+    await client.connect()
+    fmg.answers["/sys/ha/status"] = DENIED
+    mark = len(fmg.sent)
+
+    result = await system_tools.get_ha_status()
+
+    assert result == {
+        "status": "error",
+        "error_code": "permission_denied",
+        "message": "No permission for the resource",
+    }
+    assert methods_and_urls(fmg.sent[mark:]) == [("get", "/sys/ha/status"), ("get", "/sys/status")]
