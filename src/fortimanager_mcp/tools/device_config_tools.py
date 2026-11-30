@@ -1212,6 +1212,25 @@ async def assign_vap_to_wtp_profile(
         for n in radios:
             radio_by_name = by_name.get(f"radio-{n}")
             named[n] = radio_by_name if isinstance(radio_by_name, dict) else {}
+        # A radio the plain read holds and the read by name left out has no
+        # mode to check: it may be a monitor radio, which the check below
+        # would take for an AP radio with no mode stored.
+        unread = [
+            n
+            for n in radios
+            if isinstance(stored.get(f"radio-{n}"), dict)
+            and not isinstance(by_name.get(f"radio-{n}"), dict)
+        ]
+        if unread:
+            which = ", ".join(f"radio-{n}" for n in unread)
+            return {
+                "error": (
+                    f"{which} of profile '{profile}' missing from the read by name: its "
+                    "mode could not be read by name, so whether it serves SSIDs is not "
+                    "known. Nothing was changed."
+                ),
+                "error_code": "unexpected_response",
+            }
 
         # Only a radio in AP mode serves SSIDs. A monitor, sniffer, SAM or
         # disabled radio stores no vap-all at all (seen for monitor on

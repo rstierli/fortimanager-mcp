@@ -1129,6 +1129,30 @@ class TestTheRadioModeIsReadByName:
         mock_fmg_instance.update.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("switch_to_manual", [False, True])
+    async def test_a_radio_the_read_by_name_leaves_out_is_refused(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock, switch_to_manual: bool
+    ) -> None:
+        """The plain read holds the radio with its mode as a code, and the read
+        by name does not hold it. Its mode is then not known: it may be a
+        monitor radio, which serves no SSID."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"mode": 3, "band": 1}},
+            {},
+            switch_to_manual=switch_to_manual,
+        )
+
+        assert result == {
+            "error": "radio-1 of profile 'AP-profile' missing from the read by name: its "
+            "mode could not be read by name, so whether it serves SSIDs is not known. "
+            "Nothing was changed.",
+            "error_code": "unexpected_response",
+        }
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_the_switch_names_what_the_radio_broadcasts_afterwards(
         self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
     ) -> None:
