@@ -42,7 +42,8 @@ class Sessions(Wire):
     (session, url) pair in ``instead`` gets no answer (None), or the
     (HTTP status, body) it maps to in place of FortiManager's answer. A
     request to a url in ``paused`` sets the first event and is answered once
-    the second is set.
+    the second is set. The first request to a url in ``ends_at`` ends its
+    session before it is answered.
     """
 
     def __init__(self) -> None:
@@ -51,6 +52,7 @@ class Sessions(Wire):
         self.ended: set[str] = set()
         self.instead: dict[tuple[str, str], tuple[int, bytes] | None] = {}
         self.paused: dict[str, tuple[threading.Event, threading.Event]] = {}
+        self.ends_at: set[str] = set()
         #: (method, url, session) of every request sent, in order.
         self.sent: list[tuple[str, str, str | None]] = []
         #: The timeout each of them was sent with.
@@ -68,6 +70,9 @@ class Sessions(Wire):
             reached, release = self.paused[url]
             reached.set()
             release.wait(5)
+        if url in self.ends_at and sid is not None:
+            self.ends_at.discard(url)
+            self.ended.add(sid)
         if url == "sys/login/user":
             self.opened += 1
             self.session = f"session-{self.opened}"
@@ -991,3 +996,62 @@ async def test_a_waiter_that_swallows_the_notice_is_told_again(
     assert ("get", "/dvmdb/adom/lab/device") not in after
     assert ("exec", "/dvm/cmd/add/device") not in after
     assert ("get", "/dvmdb/adom/lab/device/branch9", "session-1") in fmg.sent[mark:]
+
+
+async def test_a_bulk_delete_stops_at_lost_locks(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """delete_firewall_policies_bulk deletes one policy at a time and lists
+    the ones that failed. When the first delete meets the ended session with
+    a lock on record, no further delete goes out: they would be sent without
+    the lock. The call ends with adom_lock_error and lists what was done."""
+    tools_client(monkeypatch, policy_tools)
+    await lock_then_end(fmg)
+    mark = len(fmg.sent)
+
+    result = await policy_tools.delete_firewall_policies_bulk(
+        adom="lab", package="default", policyids=[1, 2, 3]
+    )
+
+    assert result["status"] == "error", result
+    assert result["error_code"] == "adom_lock_error"
+    assert "'lab'" in result["message"]
+    assert result["deleted"] == []
+    assert fmg.sent[mark:] == [
+        ("delete", "/pm/config/adom/lab/pkg/default/firewall/policy/1", "session-1"),
+        *ENDED_UNDER,
+    ]
+
+
+async def test_the_install_on_restore_of_a_clone_stops_at_lost_locks(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """clone_package copies each policy's install-on targets back into the
+    clone, one policy at a time. The session ends at the first of them, with
+    a lock on record: no further restore goes out, and the call ends with
+    adom_lock_error instead of success."""
+    tools_client(monkeypatch, policy_tools)
+    fmg.answers["/pm/pkg/adom/lab/clone1"] = (-3, "Object does not exist", None)
+    fmg.answers["/pm/config/adom/lab/pkg/default/firewall/policy"] = (
+        0,
+        "OK",
+        [
+            {"policyid": 1, "scope member": [{"name": "fw1", "vdom": "root"}]},
+            {"policyid": 2, "scope member": [{"name": "fw2", "vdom": "root"}]},
+        ],
+    )
+    fmg.answers["/securityconsole/package/clone"] = (0, "OK", {"task": 90})
+    fmg.answers["/task/task/90"] = (0, "OK", {"id": 90, "state": 4, "percent": 100})
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    first_restore = "/pm/config/adom/lab/pkg/clone1/firewall/policy/1"
+    fmg.ends_at.add(first_restore)
+    mark = len(fmg.sent)
+
+    result = await policy_tools.clone_package(adom="lab", package="default", new_name="clone1")
+
+    assert result["status"] == "error", result
+    assert result["error_code"] == "adom_lock_error"
+    assert "'lab'" in result["message"]
+    assert result["policy_targets_restored"] == []
+    restores = [s for s in fmg.sent[mark:] if s[0] == "update"]
+    assert restores == [("update", first_restore, "session-1")]
