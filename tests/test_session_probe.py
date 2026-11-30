@@ -719,3 +719,28 @@ async def test_a_staged_preview_release_does_not_count_as_telling(
     result = await system_tools.get_ha_status()
 
     assert result["error_code"] == "adom_lock_error", result
+
+
+async def test_an_install_whose_preview_check_meets_lost_locks_names_them(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """install_package reads the preview task before it installs and refuses
+    as unverified when that read fails, with no request after it. That read
+    finds the session ended with a lock on record: the caller gets
+    adom_lock_error, and no install goes out."""
+    tools_client(monkeypatch, policy_tools)
+    fmg.answers[PACKAGE] = (0, "OK", {"name": "default", "obj ver": 5})
+    fmg.answers["/securityconsole/install/preview"] = (0, "OK", {"task": 77})
+    fmg.answers["/task/task/77"] = (0, "OK", {"id": 77, "state": 4, "percent": 100})
+    fmg.answers["/securityconsole/install/package"] = (0, "OK", {"task": 78})
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    previewed = await policy_tools.preview_install(adom="lab", package="default", devices=DEVICES)
+    assert previewed["status"] == "success", previewed
+    fmg.ended.add("session-1")
+    mark = len(fmg.sent)
+
+    result = await system_tools.install_package(adom="lab", package="default", devices=DEVICES)
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["message"]
+    assert fmg.sent[mark:] == [("get", "/task/task/77", "session-1"), *ENDED_UNDER]
