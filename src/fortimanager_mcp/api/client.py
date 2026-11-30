@@ -92,6 +92,22 @@ def _rejection(text: str, code: int) -> AuthenticationError:
     return AuthenticationError(text, code=None if code == -11 else code)
 
 
+#: The message for a -11 on a session that answered the probe: FortiManager's
+#: text for -11 as measured on 8.0.2. It is fixed here; the status text the
+#: appliance sends with the -11 is not quoted.
+_LIVE_SESSION_DENIAL = "No permission for the resource"
+
+
+def _denial() -> FMGPermissionError:
+    """A -11 on a session that answered the probe, as an error.
+
+    The server's text for -11 offers an expired session as the cause, and the
+    probe has just shown the session is alive. As in ``_rejection`` the code
+    is left off, so the tool shows ``_LIVE_SESSION_DENIAL``.
+    """
+    return FMGPermissionError(_LIVE_SESSION_DENIAL)
+
+
 def _is_bare_envelope(result: Any) -> bool:
     """Whether ``result`` is a success envelope that carried no ``data`` member.
 
@@ -914,7 +930,8 @@ class FortiManagerClient:
                         continue
                     if await self._relogin_if_ended(generation):
                         continue
-                    # The session is alive: the -11 was a denial, raised below.
+                    # The session is alive: the -11 was a denial.
+                    raise _denial() from exc
                 if retries_left <= 0 or not self._is_transient_error(
                     exc, verb=verb, read_only=read_only
                 ):
