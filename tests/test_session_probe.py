@@ -884,3 +884,48 @@ async def test_calls_waiting_on_a_rejected_new_login_share_it(
         ("exec", "sys/login/user"),
         ("get", "/sys/ha/status"),
     ]
+
+
+#: What the caller is told when FortiManager did not confirm that the
+#: session ended: it may still hold the session and its locks.
+UNCONFIRMED = (
+    "The FortiManager session is counted as ended, and the ADOM locks held through it "
+    "left the held-locks list: 'lab'. FortiManager did not confirm that the session ended, "
+    "so it may keep the session and these locks until the session times out; until then "
+    "lock_adom may answer that another administrator holds the lock. Changes in these "
+    "ADOMs that were not committed cannot be committed from a new session. "
+    "This request was not sent again. A new session is logged in. Lock the ADOM again "
+    "before changing it."
+)
+
+
+@pytest.mark.parametrize(
+    ("check", "logout", "confirmed"),
+    [("none", "none", False), ("none", "answered", True), ("minus-11", "none", True)],
+    ids=["neither-answered", "logout-answered", "check-answered-minus-11"],
+)
+async def test_lost_locks_say_whether_fortimanager_confirmed_the_end(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, check: str, logout: str, confirmed: bool
+) -> None:
+    """A -11 to the check, or an answered logout, confirms that the session
+    and its locks ended. With neither, FortiManager may still hold the
+    session and its lock until the session times out (which outcomes count
+    as an ended session is unchanged)."""
+    tool_client("session", monkeypatch)
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.answers["/sys/ha/status"] = DENIED
+    if check == "none":
+        fmg.instead[("session-1", "/sys/status")] = None
+    else:
+        fmg.answers["/sys/status"] = DENIED
+    if logout == "none":
+        fmg.instead[("session-1", "sys/logout")] = None
+
+    result = await system_tools.get_ha_status()
+
+    assert result["error_code"] == "adom_lock_error", result
+    if confirmed:
+        assert result["message"].startswith(LOCKS_LOST.replace("'branch', 'lab'", "'lab'"))
+    else:
+        assert result["message"] == UNCONFIRMED
+    assert adom_locks.held_locks() == []

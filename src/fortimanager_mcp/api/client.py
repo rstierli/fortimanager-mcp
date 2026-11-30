@@ -130,11 +130,14 @@ class _LostLocks:
     """ADOM locks that ended with a session, kept until a caller is told.
 
     ``generation`` is the reconnect generation of the session that ended.
-    ``outcome`` says what came of the new login, once it is known.
+    ``confirmed`` is whether FortiManager said so: it answered the check of
+    the session with -11, or it answered the logout. ``outcome`` says what
+    came of the new login, once it is known.
     """
 
     adoms: list[str]
     generation: int
+    confirmed: bool
     outcome: str = "Lock the ADOM again before changing it."
     told: bool = False
 
@@ -144,13 +147,22 @@ class _LostLocks:
     def error(self, *, sent: bool) -> LostADOMLocksError:
         """The error for a request; ``sent`` if it went out on the ended session."""
         names = ", ".join(f"'{adom}'" for adom in self.adoms)
+        if self.confirmed:
+            ended = (
+                "The FortiManager session ended, and the ADOM locks held through it ended "
+                f"with it: {names}. Changes in these ADOMs that were not committed are gone."
+            )
+        else:
+            ended = (
+                "The FortiManager session is counted as ended, and the ADOM locks held "
+                f"through it left the held-locks list: {names}. FortiManager did not confirm "
+                "that the session ended, so it may keep the session and these locks until "
+                "the session times out; until then lock_adom may answer that another "
+                "administrator holds the lock. Changes in these ADOMs that were not "
+                "committed cannot be committed from a new session."
+            )
         request = "This request was not sent again." if sent else "This request was not sent."
-        return LostADOMLocksError(
-            "The FortiManager session ended, and the ADOM locks held through it ended "
-            f"with it: {names}. Changes in these ADOMs that were not committed are gone. "
-            f"{request} {self.outcome}",
-            delivered=self.mark_told,
-        )
+        return LostADOMLocksError(f"{ended} {request} {self.outcome}", delivered=self.mark_told)
 
 
 class FortiManagerClient:
@@ -1085,7 +1097,8 @@ class FortiManagerClient:
                 # reach FortiManager's default lockout threshold.
                 raise failed[1]
             old = self._fmg if self._connected else None
-            if old is not None and await self._session_answers(old):
+            answer = await self._session_answers(old) if old is not None else None
+            if answer:
                 return False
             # Cleared before the logout: a call that arrives from here on finds
             # no handle and waits for this login, so nothing is sent on a
@@ -1097,7 +1110,7 @@ class FortiManagerClient:
             adoms = held_locks()
             for adom in adoms:
                 record_unlock(adom)
-            lost = _LostLocks(adoms, generation) if adoms else None
+            lost = _LostLocks(adoms, generation, confirmed=answer is False) if adoms else None
             if lost is not None:
                 self._lost_locks = lost
             if old is not None:
@@ -1108,7 +1121,8 @@ class FortiManagerClient:
                 # The client can use nothing of an ended session any more: every
                 # request on it answers -11. One that only did not answer the
                 # probe is not left behind beside the new one.
-                await self._logout(old)
+                if await self._logout(old) and lost is not None:
+                    lost.confirmed = True
             try:
                 await self.connect()
             except Exception as e:
@@ -1134,23 +1148,29 @@ class FortiManagerClient:
         if lost is not None and not lost.told:
             raise lost.error(sent=sent)
 
-    async def _session_answers(self, fmg: FortiManager) -> bool:
+    async def _session_answers(self, fmg: FortiManager) -> bool | None:
         """Whether the session of ``fmg`` answers ``GET /sys/status``.
 
         An ended session answers -11 to every request, so any other answer
-        comes from a live one, also one pyfmg cannot read. No answer, or a
-        reply that is not FortiManager's JSON-RPC answer, counts as ended.
-        Sent with _run_fmg_call, not get(): a -11 on the probe must not start
-        another probe or a reconnect.
+        comes from a live one, also one pyfmg cannot read: True. A -11: False.
+        No answer, or a reply that is not FortiManager's JSON-RPC answer:
+        None, which the caller counts as ended as well, though FortiManager
+        has not said so. Sent with _run_fmg_call, not get(): a -11 on the
+        probe must not start another probe or a reconnect.
         """
         try:
             code, _ = await self._run_fmg_call(fmg.get, "/sys/status")
         except Exception as e:
-            return not self._is_unreachable_error(e)
-        return code not in (-11, self._NOT_JSON_CODE)
+            return None if self._is_unreachable_error(e) else True
+        if code == self._NOT_JSON_CODE:
+            return None
+        return code != -11
 
-    async def _logout(self, fmg: FortiManager) -> None:
-        """End the session of ``fmg`` on FortiManager. Never raises."""
+    async def _logout(self, fmg: FortiManager) -> bool:
+        """End the session of ``fmg`` on FortiManager. Never raises.
+
+        Returns whether FortiManager answered the logout.
+        """
 
         def bounded_logout() -> Any:
             # pyfmg hands its own timeout to requests, so this bounds the
@@ -1163,9 +1183,11 @@ class FortiManagerClient:
             return fmg.logout()
 
         try:
-            await self._run_fmg_call(bounded_logout)
+            reply = await self._run_fmg_call(bounded_logout)
         except Exception as e:
             logger.warning(f"Logout failed: {e}")
+            return False
+        return isinstance(reply, tuple) and reply[0] != self._NOT_JSON_CODE
 
     def _handle_response(self, code: int, response: Any, operation: str = "operation") -> Any:
         """Handle pyfmg response and raise appropriate exceptions."""
