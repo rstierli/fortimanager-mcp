@@ -27,6 +27,7 @@ from fortimanager_mcp.tools import (
     system_tools,
 )
 from fortimanager_mcp.utils import adom_locks, install_gate, install_preview, task_guard
+from fortimanager_mcp.utils.errors import ADOMLockError
 from tests.appliance_wire import Wire, _response, new_client
 
 DENIED = (-11, "No permission for the resource", None)
@@ -744,3 +745,18 @@ async def test_an_install_whose_preview_check_meets_lost_locks_names_them(
     assert result["error_code"] == "adom_lock_error", result
     assert "'lab'" in result["message"]
     assert fmg.sent[mark:] == [("get", "/task/task/77", "session-1"), *ENDED_UNDER]
+
+
+async def test_the_package_fingerprint_passes_lost_locks_on(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fingerprint a preview is recorded with is None when the package
+    read fails, and the install gate then has no revision to compare. Lost
+    ADOM locks are not such a failure: the read passes them on, so the
+    preview does not depend on a later request to fail."""
+    client = tool_client("session", monkeypatch)
+    fmg.answers[PACKAGE] = (0, "OK", {"name": "default", "obj ver": 5})
+    await lock_then_end(fmg)
+
+    with pytest.raises(ADOMLockError, match="'lab'"):
+        await install_gate.preview_fingerprint(client, "lab", "default")
