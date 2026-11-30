@@ -96,8 +96,9 @@ def _validate_meta_variables(meta_variables: Any) -> dict[str, str]:
     """Validate per-device meta-variable values for a model device.
 
     FMG stores every value as a string, so numbers are coerced (a float
-    without a fraction as the integer, 2.0 as "2"); NaN, an infinity and
-    anything else (a list, a dict, None) is refused rather than stringified.
+    without a fraction as the integer, 2.0 as "2"); NaN, an infinity, a
+    float whose text would not be the decimal sent, and anything else (a
+    list, a dict, None) is refused rather than stringified.
 
     A value is pasted verbatim into every CLI template that references it
     as ``$(name)`` and is installed with the next install_device_settings,
@@ -125,6 +126,17 @@ def _validate_meta_variables(meta_variables: Any) -> dict[str, str]:
         if isinstance(value, float):
             if not math.isfinite(value):
                 raise ValidationError(f"Meta-variable {key!r} must be a finite number")
+            # The text below is what is stored. A float's is not the decimal
+            # sent when it needs an exponent (0.00001 is "1e-05", and 1e23
+            # becomes 99999999999999991611392 as an integer) or has more than
+            # 15 significant digits, which a float does not keep.
+            shown = repr(value)
+            if "e" in shown or len(shown.lstrip("-").replace(".", "").strip("0")) > 15:
+                raise ValidationError(
+                    f"Meta-variable {key!r} is a number that would not be stored as sent "
+                    "(it has an exponent or more than 15 significant digits); pass the "
+                    "value as a string"
+                )
             if value.is_integer():
                 # A JSON client may write the integer 2 as 2.0; "2.0" would be
                 # stored, and would not match a stored "2".
