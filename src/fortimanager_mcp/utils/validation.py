@@ -461,8 +461,14 @@ POLICY_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.:() -]{1,35}\Z")
 # Interface name pattern: alphanumeric, underscore, hyphen, 1-35 chars
 INTERFACE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,35}\Z")
 
-# FQDN pattern: valid domain name format
-FQDN_PATTERN = re.compile(r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\Z")
+# FQDN pattern: valid domain name format. A label other than the last may
+# hold an underscore, which DNS allows (host_1.example.com,
+# _sip._tcp.example.com). The last label is letters only, or a punycode
+# label (example.xn--p1ai).
+FQDN_PATTERN = re.compile(
+    r"^(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?\.)+"
+    r"(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,57}[a-zA-Z0-9])?)\Z"
+)
 
 # IPv4 address pattern
 IPV4_PATTERN = re.compile(
