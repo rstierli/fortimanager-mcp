@@ -9,6 +9,7 @@ import asyncio
 import logging
 import math
 import re
+from decimal import Decimal
 from typing import Annotated, Any
 
 from pydantic import BeforeValidator
@@ -96,9 +97,12 @@ def _validate_meta_variables(meta_variables: Any) -> dict[str, str]:
     """Validate per-device meta-variable values for a model device.
 
     FMG stores every value as a string, so numbers are coerced (a float
-    without a fraction as the integer, 2.0 as "2"); NaN, an infinity, a
-    float whose text would not be the decimal sent, and anything else (a
-    list, a dict, None) is refused rather than stringified.
+    without a fraction as the integer, 2.0 as "2"). A number is judged as
+    JSON parsing left it, so a value whose digits matter (7.10, a long
+    decimal) must be sent as a string. NaN, an infinity, a float written
+    with an exponent (0.00001), a whole number the float does not hold
+    exactly (1e23), and anything else (a list, a dict, None) is refused
+    rather than stringified.
 
     A value is pasted verbatim into every CLI template that references it
     as ``$(name)`` and is installed with the next install_device_settings,
@@ -126,16 +130,20 @@ def _validate_meta_variables(meta_variables: Any) -> dict[str, str]:
         if isinstance(value, float):
             if not math.isfinite(value):
                 raise ValidationError(f"Meta-variable {key!r} must be a finite number")
-            # The text below is what is stored. A float's is not the decimal
-            # sent when it needs an exponent (0.00001 is "1e-05", and 1e23
-            # becomes 99999999999999991611392 as an integer) or has more than
-            # 15 significant digits, which a float does not keep.
-            shown = repr(value)
-            if "e" in shown or len(shown.lstrip("-").replace(".", "").strip("0")) > 15:
+            # The number is judged as JSON parsing left it, and the text
+            # below is what is stored. A whole number is stored as the
+            # integer, unless the float does not hold the number its repr
+            # names (1e23 is 99999999999999991611392 as an integer). Any
+            # other float is stored as Python writes it, which is refused
+            # only with an exponent (0.00001 is "1e-05").
+            not_as_sent = (
+                int(value) != Decimal(repr(value)) if value.is_integer() else "e" in repr(value)
+            )
+            if not_as_sent:
                 raise ValidationError(
                     f"Meta-variable {key!r} is a number that would not be stored as sent "
-                    "(it has an exponent or more than 15 significant digits); pass the "
-                    "value as a string"
+                    "(its text has an exponent, or it is a whole number the float does not "
+                    "hold exactly); pass the value as a string"
                 )
             if value.is_integer():
                 # A JSON client may write the integer 2 as 2.0; "2.0" would be
@@ -1010,7 +1018,9 @@ async def add_model_device(
             name is checked the same way.
         meta_variables: Per-device meta-variable values, e.g.
             {"hostname": "b1", "branch_id": "1", "port3": "192.0.2.1/24"}.
-            Values are strings or numbers, at most 255 characters, with no
+            Values are strings or numbers; a number is read as JSON parsing
+            leaves it, so send a value whose digits matter (7.10) as a
+            string. At most 255 characters, with no
             newlines or other control characters and none of ``"``, ``\\``,
             ``#``, ``{{``, ``{%``, ``{#`` or ``$(`` (templates paste them into
             CLI as is). Password-type values are masked in the result
@@ -1544,7 +1554,9 @@ async def check_device_variables(
         adom: ADOM name
         device: Device name (e.g. "branch1")
         expected: Variable name -> expected value, e.g. the CSV row
-            {"branch_id": "1", "hostname": "branch1"}
+            {"branch_id": "1", "hostname": "branch1"}. A number is read as
+            JSON parsing leaves it: send a value whose digits matter as a
+            string.
 
     Returns:
         dict: status, ok (all match), match / mismatch[{name, expected,
