@@ -1106,9 +1106,12 @@ class FortiManagerClient:
         LostADOMLocksError names them in place of the retry, which may have
         needed a lock. It does so also when the new login fails. From the
         moment the session is found ended, before the logout, every request
-        is refused with it until a tool result has told a caller
-        (client_safe_error). A request that went out on that session is
-        refused even after that: its caller has not been told.
+        is refused with it until client_safe_error has rendered it for a tool
+        result; a call cancelled after that render leaves nobody told. A
+        request whose earlier attempt was made on that session is refused
+        even after that: its caller has not been told. A call that is between
+        two of its requests when another call's result names the locks, such
+        as one waiting for a task, goes on with the new session.
         """
         async with self._reconnect_lock:
             self._refuse_if_locks_lost(sent_on=generation)
@@ -1170,9 +1173,12 @@ class FortiManagerClient:
         """Raise the lost ADOM locks until a caller has been told of them.
 
         ``sent_on`` is the reconnect generation an earlier attempt of this
-        request went out under, if any. A request that went out on the
-        session that lost the locks is refused even after another caller was
-        told: its own caller has not been.
+        request was made under, if any. A request whose attempt was made on
+        the session that lost the locks is refused even after another caller
+        was told: its own caller has not been. That attempt may not have left
+        the client: a "Not connected" attempt after a failed or cancelled new
+        login counts too, so without connect_on_demand such a call is told
+        again, as "not sent again".
         """
         lost = self._lost_locks
         if lost is not None and (not lost.told or lost.generation == sent_on):

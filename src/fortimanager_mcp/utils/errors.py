@@ -117,9 +117,12 @@ class ADOMLockError(FortiManagerMCPError):
 class LostADOMLocksError(ADOMLockError):
     """ADOM locks that ended with the FortiManager session.
 
-    The client refuses every request with this error until one has become a
-    tool result: :func:`client_safe_error` calls ``delivered`` when it
-    renders one for the caller.
+    The client refuses every request with this error until
+    :func:`client_safe_error` has rendered one for a tool result: it calls
+    ``delivered`` then. That is the render, not the result leaving the
+    server: a tool call cancelled after it leaves nobody told, and a result
+    that carries the message in a list (``unverified``, ``warnings``,
+    per-item failures) counts as told.
     """
 
     def __init__(self, message: str, delivered: Callable[[], None]) -> None:
