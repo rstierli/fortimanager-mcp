@@ -552,6 +552,43 @@ class TestScopeKey:
         assert install_gate.find_preview("root", "default", forged) is None
 
 
+#: The install and preview tools, called with ``devices``.
+SCOPED_TOOLS = [
+    (policy_tools, "preview_install", {"package": "default"}),
+    (policy_tools, "get_preview_result", {}),
+    (system_tools, "install_package", {"package": "default"}),
+    (system_tools, "install_device_settings", {}),
+]
+
+
+class TestAVdomInAScopeName:
+    """They share the scope check of the bulk template tools: the VDOM of an
+    entry goes in "vdom", not in its name."""
+
+    @pytest.mark.parametrize(("module", "tool", "kwargs"), SCOPED_TOOLS)
+    @pytest.mark.parametrize(
+        "devices", [[{"name": "FGT1[dmz]", "vdom": "root"}], [{"name": "FGT1[dmz]"}]]
+    )
+    @pytest.mark.asyncio
+    async def test_it_is_refused(
+        self, module: Any, tool: str, kwargs: dict[str, Any], devices: Any
+    ) -> None:
+        client = _client(**_preview_flow(), install_device={"return_value": {"task": 3}})
+        with patch.object(module, "get_fmg_client", return_value=client):
+            result = await getattr(module, tool)(adom="root", devices=devices, **kwargs)
+
+        assert result == {
+            "status": "error",
+            "error_code": "validation_error",
+            "message": "devices[0] name 'FGT1[dmz]' carries a [vdom] suffix. "
+            "Pass the device name alone and the VDOM as 'vdom'.",
+        }
+        client.install_package.assert_not_called()
+        client.install_preview.assert_not_called()
+        client.install_device.assert_not_called()
+        client.get_preview_result.assert_not_called()
+
+
 class TestFingerprint:
     """The gate compares a fingerprint, not one hard-wired field (M6)."""
 

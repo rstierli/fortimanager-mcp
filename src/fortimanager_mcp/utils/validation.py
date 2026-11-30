@@ -646,6 +646,13 @@ def validate_install_scope(devices: Any) -> list[dict[str, str]]:
         # A new dict with the validated (stripped) values: what was checked
         # is what is sent.
         entry = {"name": validate_device_name(device["name"])}
+        # validate_device_name takes "name[vdom]". In a scope entry the VDOM
+        # goes in "vdom": with both, one entry named two VDOMs.
+        if "[" in entry["name"]:
+            raise ValidationError(
+                f"devices[{index}] name '{entry['name']}' carries a [vdom] suffix. "
+                "Pass the device name alone and the VDOM as 'vdom'."
+            )
         if "vdom" in device:
             vdom = device["vdom"]
             if isinstance(vdom, str):
