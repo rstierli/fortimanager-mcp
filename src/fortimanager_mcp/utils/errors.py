@@ -1,6 +1,7 @@
 """Custom error classes for FortiManager MCP server."""
 
 import re
+from collections.abc import Callable
 
 
 class FortiManagerMCPError(Exception):
@@ -111,6 +112,19 @@ class ADOMLockError(FortiManagerMCPError):
     """
 
     pass
+
+
+class LostADOMLocksError(ADOMLockError):
+    """ADOM locks that ended with the FortiManager session.
+
+    The client refuses every request with this error until one has become a
+    tool result: :func:`client_safe_error` calls ``delivered`` when it
+    renders one for the caller.
+    """
+
+    def __init__(self, message: str, delivered: Callable[[], None]) -> None:
+        super().__init__(message)
+        self.delivered = delivered
 
 
 class TaskError(FortiManagerMCPError):
@@ -314,7 +328,7 @@ def _scrub_message(message: str) -> str:
     return scrubbed.strip()
 
 
-def client_safe_error(error: Exception) -> tuple[str, str]:
+def client_safe_error(error: Exception, *, to_caller: bool = True) -> tuple[str, str]:
     """Convert an exception into a caller-safe (message, code) pair.
 
     Tool functions log the full exception server-side (with endpoint context)
@@ -324,11 +338,18 @@ def client_safe_error(error: Exception) -> tuple[str, str]:
 
     Args:
         error: The exception raised during an API operation.
+        to_caller: Whether the message goes into a tool result. A
+            :class:`LostADOMLocksError` rendered for the caller counts as
+            told; pass False where the message is only logged or may be
+            dropped, so the client keeps refusing requests until a caller
+            has been told.
 
     Returns:
         Tuple of (message, error_code) where error_code is a short, stable
         category string (e.g. "not_found", "permission_denied", "api_error").
     """
+    if to_caller and isinstance(error, LostADOMLocksError):
+        error.delivered()
     if isinstance(error, FortiManagerMCPError):
         category = _ERROR_CATEGORY.get(type(error), "api_error")
         # Prefer the human-readable mapped message for known FMG codes; never
@@ -363,6 +384,7 @@ _ERROR_CATEGORY: dict[type[FortiManagerMCPError], str] = {
     PermissionError: "permission_denied",
     TimeoutError: "timeout",
     ADOMLockError: "adom_lock_error",
+    LostADOMLocksError: "adom_lock_error",
     TaskError: "task_error",
     PolicyError: "policy_error",
     PackageError: "package_error",

@@ -18,8 +18,15 @@ import pytest
 import requests
 
 from fortimanager_mcp.api.client import FortiManagerClient
-from fortimanager_mcp.tools import script_tools, system_tools
-from fortimanager_mcp.utils import adom_locks
+from fortimanager_mcp.tools import (
+    dvm_tools,
+    object_tools,
+    policy_tools,
+    script_tools,
+    sdwan_tools,
+    system_tools,
+)
+from fortimanager_mcp.utils import adom_locks, install_gate, install_preview, task_guard
 from tests.appliance_wire import Wire, _response, new_client
 
 DENIED = (-11, "No permission for the resource", None)
@@ -96,6 +103,18 @@ def _no_held_locks() -> Iterator[None]:
     adom_locks._reset()
     yield
     adom_locks._reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_previews_task_slots_or_protocol_codes() -> Iterator[None]:
+    def reset() -> None:
+        install_gate._reset()
+        task_guard._reset()
+        object_tools._TCP_UDP_PROTOCOL_CACHE.clear()
+
+    reset()
+    yield
+    reset()
 
 
 def tool_client(auth: str, monkeypatch: pytest.MonkeyPatch) -> FortiManagerClient:
@@ -446,3 +465,257 @@ async def test_a_probe_without_an_answer_drops_a_live_sessions_lock(
     assert adom_locks.held_locks() == []
     assert fmg.sent[mark:] == ENDED_AND_RETRIED[:-1]
     assert "session-1" in fmg.ended
+
+
+# -- Lost locks: every caller is told, and nothing goes out until one is ------
+
+DEVICES = [{"name": "fw1", "vdom": "root"}]
+PACKAGE = "/pm/pkg/adom/lab/default"
+#: The requests up to the new login when the session that held the locks
+#: ended under a call whose first request was ``first``.
+ENDED_UNDER = [
+    ("get", "/sys/status", "session-1"),
+    ("exec", "sys/logout", "session-1"),
+    ("exec", "sys/login/user", None),
+]
+
+
+def tools_client(monkeypatch: pytest.MonkeyPatch, *modules: Any) -> FortiManagerClient:
+    """A session client that system_tools and ``modules`` answer with."""
+    client = tool_client("session", monkeypatch)
+    for module in modules:
+        monkeypatch.setattr(module, "get_fmg_client", lambda: client)
+    return client
+
+
+async def lock_then_end(fmg: Sessions) -> None:
+    """lock_adom('lab') through the tool, then FortiManager ends the session."""
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.ended.add("session-1")
+
+
+async def test_a_preview_whose_fingerprint_read_meets_lost_locks_is_not_recorded(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """preview_install reads the package revision first and goes on without it
+    when that read fails. Here that read finds the session ended with a lock
+    on record. The preview fails with adom_lock_error and is not recorded,
+    so an install after the package changed is refused."""
+    tools_client(monkeypatch, policy_tools)
+    fmg.answers[PACKAGE] = (0, "OK", {"name": "default", "obj ver": 5})
+    fmg.answers["/securityconsole/install/preview"] = (0, "OK", {"task": 77})
+    fmg.answers["/task/task/77"] = (0, "OK", {"id": 77, "state": 4, "percent": 100})
+    fmg.answers["/securityconsole/install/package"] = (0, "OK", {"task": 78})
+    await lock_then_end(fmg)
+    mark = len(fmg.sent)
+
+    result = await policy_tools.preview_install(adom="lab", package="default", devices=DEVICES)
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["message"]
+    assert fmg.sent[mark:] == [("get", PACKAGE, "session-1"), *ENDED_UNDER]
+
+    fmg.answers[PACKAGE] = (0, "OK", {"name": "default", "obj ver": 6})
+    mark = len(fmg.sent)
+    result = await system_tools.install_package(adom="lab", package="default", devices=DEVICES)
+
+    assert result["error"] == "preview_required", result
+    assert ("exec", "/securityconsole/install/package") not in methods_and_urls(fmg.sent[mark:])
+
+
+async def test_a_service_create_after_its_protocol_probe_met_lost_locks_is_not_sent(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """create_service_tcp_udp reads predefined services first and goes on
+    past a failed read. The first read finds the session ended with a lock
+    on record: nothing goes out on the new session, the create included."""
+    tools_client(monkeypatch, object_tools)
+    await lock_then_end(fmg)
+    mark = len(fmg.sent)
+
+    result = await object_tools.create_service_tcp_udp(
+        adom="lab", name="svc-1", tcp_portrange="8443"
+    )
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["message"]
+    assert fmg.sent[mark:] == [
+        ("get", "/pm/config/adom/lab/obj/firewall/service/custom/ALL_TCP", "session-1"),
+        *ENDED_UNDER,
+    ]
+    assert adom_locks.held_locks() == []
+
+
+async def test_a_model_device_add_after_its_lookup_met_lost_locks_is_not_sent(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """add_model_device looks the name up first and goes on when the lookup
+    fails. That lookup finds the session ended with a lock on record: the add
+    is not sent, and the caller gets adom_lock_error."""
+    tools_client(monkeypatch, dvm_tools)
+    fmg.answers["/dvmdb/adom/lab/device/branch9"] = (-3, "Object does not exist", None)
+    await lock_then_end(fmg)
+    mark = len(fmg.sent)
+
+    result = await dvm_tools.add_model_device(
+        adom="lab", name="branch9", serial_number="FGVM00TM00000009", confirm=True
+    )
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["message"]
+    assert ("exec", "/dvm/cmd/add/device") not in methods_and_urls(fmg.sent[mark:])
+
+
+async def test_every_call_in_flight_is_told_of_the_lost_locks(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three calls meet the ended session at once: a read, a write in the
+    locked ADOM and its commit. Each is told, nothing is sent on the new
+    session, and the call after them goes out."""
+    tools_client(monkeypatch, object_tools)
+    await lock_then_end(fmg)
+    mark = len(fmg.sent)
+
+    results = await asyncio.gather(
+        system_tools.get_ha_status(),
+        object_tools.create_address_host(adom="lab", name="host-1", ip="192.0.2.10"),
+        system_tools.commit_adom("lab"),
+    )
+
+    assert [r.get("error_code") for r in results] == ["adom_lock_error"] * 3, results
+    assert all("'lab'" in r["message"] for r in results)
+    assert fmg.sent[mark:] == [
+        ("get", "/sys/ha/status", "session-1"),
+        ("add", "/pm/config/adom/lab/obj/firewall/address", "session-1"),
+        ("exec", "/dvmdb/adom/lab/workspace/commit", "session-1"),
+        *ENDED_UNDER,
+    ]
+
+    mark = len(fmg.sent)
+    assert (await system_tools.get_ha_status())["status"] == "success"
+    assert fmg.sent[mark:] == [("get", "/sys/ha/status", "session-2")]
+
+
+async def cancel_in_the_new_login(fmg: Sessions, at: str) -> None:
+    """Run get_ha_status, cancel it while the request to ``at`` is on the wire,
+    then let that request finish (its thread runs on, see _run_fmg_call)."""
+    reached, release = threading.Event(), threading.Event()
+    fmg.paused[at] = (reached, release)
+    call = asyncio.create_task(system_tools.get_ha_status())
+    assert await asyncio.to_thread(reached.wait, 5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    del fmg.paused[at]
+    release.set()
+
+
+@pytest.mark.parametrize(
+    ("live", "at"),
+    [(False, "sys/logout"), (False, "sys/login/user"), (True, "sys/logout")],
+    ids=["ended-cancelled-in-logout", "ended-cancelled-in-login", "unanswered-cancelled-in-logout"],
+)
+async def test_after_a_cancelled_new_login_the_next_call_is_told(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, live: bool, at: str
+) -> None:
+    """The call that found the session ended is cancelled while it logs out
+    or logs in. The locks are off the list from the moment the session was
+    found ended, and the next call is told before anything is sent. In the
+    third case the session was alive and only the check went unanswered,
+    which counts as ended (an open question in this pull request)."""
+    tool_client("session", monkeypatch)
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    if live:
+        fmg.answers["/sys/ha/status"] = DENIED
+        fmg.instead[("session-1", "/sys/status")] = None
+    else:
+        fmg.ended.add("session-1")
+
+    await cancel_in_the_new_login(fmg, at)
+
+    assert adom_locks.held_locks() == []
+    fmg.answers.pop("/sys/ha/status", None)
+    mark = len(fmg.sent)
+    result = await system_tools.get_ha_status()
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert "'lab'" in result["message"]
+    assert fmg.sent[mark:] == []
+
+    result = await system_tools.get_ha_status()
+
+    assert result["status"] == "success", result
+
+
+async def test_lock_adom_is_refused_once_like_any_other_request(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the lost locks are untold, lock_adom is told too, not sent; the
+    next one goes out on a new session."""
+    tool_client("session", monkeypatch)
+    await lock_then_end(fmg)
+    await cancel_in_the_new_login(fmg, "sys/logout")
+
+    result = await system_tools.lock_adom("lab")
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert adom_locks.held_locks() == []
+    mark = len(fmg.sent)
+
+    result = await system_tools.lock_adom("lab")
+
+    assert result["status"] == "success", result
+    assert fmg.sent[mark:] == [
+        ("exec", "sys/login/user", None),
+        ("exec", "/dvmdb/adom/lab/workspace/lock", "session-2"),
+    ]
+    assert adom_locks.held_locks() == ["lab"]
+
+
+async def test_a_read_that_puts_the_notice_into_unverified_has_told_the_caller(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_device_bgp_status puts each failed read into ``unverified``. The
+    whole notice is in the result, so the caller has been told and the next
+    call goes out."""
+    tools_client(monkeypatch, sdwan_tools)
+    fmg.answers["/sys/proxy/json"] = (
+        0,
+        "OK",
+        [{"response": {"results": []}, "status": {"code": 0, "message": "OK"}}],
+    )
+    await lock_then_end(fmg)
+
+    result = await sdwan_tools.get_device_bgp_status(adom="lab", device="branch1")
+
+    assert any("'lab'" in line and "ended with it" in line for line in result["unverified"])
+    assert (await system_tools.get_ha_status())["status"] == "success"
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["returned", "cancelled"])
+async def test_a_staged_preview_release_does_not_count_as_telling(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    """The release of a staged preview turns its error into a warning that
+    may be dropped, or only logs it when its tool call was cancelled. Either
+    way the caller may not have been told, so the next call is."""
+    client = tool_client("session", monkeypatch)
+    await lock_then_end(fmg)
+    await cancel_in_the_new_login(fmg, "sys/logout")
+
+    release = asyncio.create_task(
+        install_preview.release_staged_preview(client, "lab", 77, DEVICES)
+    )
+    if cancelled:
+        await asyncio.sleep(0)
+        release.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await release
+        for _ in range(5):
+            await asyncio.sleep(0)
+    else:
+        assert "'lab'" in str(await release)
+
+    result = await system_tools.get_ha_status()
+
+    assert result["error_code"] == "adom_lock_error", result
