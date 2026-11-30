@@ -462,11 +462,14 @@ POLICY_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.:() -]{1,35}\Z")
 INTERFACE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,35}\Z")
 
 # FQDN pattern: valid domain name format. A label other than the last may
-# hold an underscore, which DNS allows (host_1.example.com,
-# _sip._tcp.example.com). The last label is letters only, or a punycode
-# label (example.xn--p1ai).
+# hold an underscore, which DNS allows, and start with one
+# (host_1.example.com, _sip._tcp.example.com). Every label ends with a
+# letter or digit, so one of underscores and hyphens alone is refused. The
+# last label is letters only, or a punycode label (example.xn--p1ai), which
+# validate_fqdn also decodes.
+_FQDN_LABEL = r"(?:[a-zA-Z0-9]|[a-zA-Z0-9_][a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])"
 FQDN_PATTERN = re.compile(
-    r"^(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?\.)+"
+    rf"^(?:{_FQDN_LABEL}\.)+"
     r"(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,57}[a-zA-Z0-9])?)\Z"
 )
 
@@ -1029,6 +1032,13 @@ def validate_fqdn(fqdn: str) -> str:
 
     if not FQDN_PATTERN.fullmatch(fqdn):
         raise ValidationError(f"Invalid FQDN '{fqdn}'")
+    # The pattern checks the form of a punycode label, not that it decodes.
+    last = fqdn.rsplit(".", 1)[1]
+    if last.startswith("xn--"):
+        try:
+            last.encode("ascii").decode("idna")
+        except UnicodeError:
+            raise ValidationError(f"Invalid FQDN '{fqdn}'") from None
 
     return fqdn
 
