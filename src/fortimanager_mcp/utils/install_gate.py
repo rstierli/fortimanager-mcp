@@ -55,6 +55,8 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+from fortimanager_mcp.utils.errors import ADOMLockError
+
 logger = logging.getLogger(__name__)
 
 # A preview older than this no longer authorizes an install. Long enough to
@@ -118,9 +120,14 @@ async def package_revision(client: Any, adom: str, package: str) -> int | None:
     """Fetch the package's revision counter (``obj ver``), or None.
 
     Returns None when the fetch fails or the field is absent (older builds).
+    ADOM locks lost with the session are raised: the caller must hear of
+    them, and a preview recorded without its fingerprint is not compared
+    with the package at install time.
     """
     try:
         pkg = await client.get_package(adom, package)
+    except ADOMLockError:
+        raise
     except Exception as e:
         logger.warning(f"Could not fetch revision of package '{package}': {e}")
         return None

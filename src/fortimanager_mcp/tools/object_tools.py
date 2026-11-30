@@ -15,6 +15,7 @@ from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
 from fortimanager_mcp.utils.config import get_default_adom
 from fortimanager_mcp.utils.errors import (
+    ADOMLockError,
     AuthenticationError,
     ConnectionError,
     PermissionError,
@@ -62,11 +63,13 @@ _TCP_UDP_PROBE_SERVICES = ("ALL_TCP", "all_tcp", "HTTPS", "HTTP", "DNS")
 # timeout), a network error, which the request has already retried, a failed
 # login, where every probe would log in again with the same wrong password and
 # seven attempts pass FortiManager's default admin-lockout-threshold of 3, or a
-# denied permission: -11 is also what a stale session gets, so the client has
-# already logged in again and retried, and a -11 that survives a fresh login
-# means the service table itself is denied. A -1 or not-found on one probe says
+# denied permission: -11 is also what an ended session gets, so the client has
+# already found the session alive or logged in again and retried, and a -11
+# that gets here means the service table itself is denied. Also ADOM locks
+# lost with an ended session: the client refuses every request until a tool
+# result names them. A -1 or not-found on one probe says
 # nothing about the next name, so those keep probing.
-_STOP_PROBING = (ConnectionError, OSError, AuthenticationError, PermissionError)
+_STOP_PROBING = (ConnectionError, OSError, AuthenticationError, PermissionError, ADOMLockError)
 
 
 def _port_based_protocol(service: Any) -> int | None:
