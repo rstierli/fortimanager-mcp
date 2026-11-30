@@ -258,6 +258,25 @@ async def test_a_page_at_login_is_named_for_what_it_is_not(
     }
 
 
+async def test_a_page_at_the_token_read_is_named_with_its_status(
+    wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an API token the first request is the read of /sys/status. pyfmg
+    hands back the HTTP response for a body that is not JSON, and its text
+    was "<Response [502]>"."""
+    wire.page = BAD_GATEWAY
+    client = new_client("token")
+    monkeypatch.setattr(system_tools, "get_fmg_client", lambda: client)
+    result = await system_tools.get_system_status()
+    assert result == {
+        "status": "error",
+        "error_code": "connection_error",
+        "message": "Failed to connect to FortiManager: FortiManager token verification "
+        "failed: the reply was not FortiManager's JSON-RPC answer (HTTP 502, its body is "
+        "not JSON)",
+    }
+
+
 async def test_a_login_answered_without_a_session_is_a_connection_error(wire: Wire) -> None:
     """The reply holds no code that refuses the administrator, so nothing
     says the credentials are wrong."""
