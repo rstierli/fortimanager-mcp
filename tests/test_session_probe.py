@@ -760,3 +760,28 @@ async def test_the_package_fingerprint_passes_lost_locks_on(
 
     with pytest.raises(ADOMLockError, match="'lab'"):
         await install_gate.preview_fingerprint(client, "lab", "default")
+
+
+async def test_the_service_probe_stops_at_lost_locks(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The protocol probe of create_service_tcp_udp tries the next service
+    name after most errors. Lost ADOM locks stop it at the first one, as a
+    failed login does: every further read would be refused the same way."""
+    client = tools_client(monkeypatch, object_tools)
+    reads: list[str] = []
+    read = client.get_service
+
+    async def counted(adom: str, name: str) -> Any:
+        reads.append(name)
+        return await read(adom, name)
+
+    monkeypatch.setattr(client, "get_service", counted)
+    await lock_then_end(fmg)
+
+    result = await object_tools.create_service_tcp_udp(
+        adom="lab", name="svc-1", tcp_portrange="8443"
+    )
+
+    assert result["error_code"] == "adom_lock_error", result
+    assert reads == ["ALL_TCP"]
