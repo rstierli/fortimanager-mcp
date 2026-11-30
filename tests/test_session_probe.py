@@ -1127,3 +1127,62 @@ async def test_a_direct_connect_after_a_failed_new_login_leaves_no_stale_error(
         "message": "No permission for the resource",
     }
     assert methods_and_urls(fmg.sent[mark:]) == [("get", "/sys/ha/status"), ("get", "/sys/status")]
+
+
+async def test_a_request_refused_before_it_was_sent_says_so(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a call was cancelled during the logout, the next call is told
+    before its request goes out: the notice says the request was not sent,
+    not that it was not sent again."""
+    tool_client("session", monkeypatch)
+    await lock_then_end(fmg)
+    await cancel_in_the_new_login(fmg, "sys/logout")
+
+    result = await system_tools.get_ha_status()
+
+    assert result["message"] == (
+        "The FortiManager session ended, and the ADOM locks held through it ended with it: "
+        "'lab'. Changes in these ADOMs that were not committed are gone. "
+        "This request was not sent. Lock the ADOM again before changing it."
+    )
+
+
+async def test_a_failed_new_login_is_not_the_answer_for_a_later_session(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new login after an ended session is rejected; the next call logs
+    in. A -11 on that live session later gets a check of the session and is
+    a denial, not the old login error."""
+    client = tool_client("session", monkeypatch)
+    await client.connect()
+    fmg.ended.add("session-1")
+    fmg.login = (-22, "Login fail")
+    assert (await system_tools.get_ha_status())["error_code"] == "authentication_error"
+    fmg.login = (0, "OK")
+    assert (await system_tools.get_ha_status())["status"] == "success"
+    fmg.answers["/sys/ha/status"] = DENIED
+    mark = len(fmg.sent)
+
+    result = await system_tools.get_ha_status()
+
+    assert result["error_code"] == "permission_denied", result
+    assert methods_and_urls(fmg.sent[mark:]) == [("get", "/sys/ha/status"), ("get", "/sys/status")]
+
+
+async def test_calls_waiting_on_a_rejected_new_login_with_a_lock_are_told_of_the_lock(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock is on record, three calls meet the ended session at once, and
+    the new login is rejected. Each of the three is told of the lost lock,
+    not only of the failed login, and one login goes out."""
+    tool_client("session", monkeypatch)
+    await lock_then_end(fmg)
+    fmg.login = (-22, "Login fail")
+    mark = len(fmg.sent)
+
+    results = await asyncio.gather(*(system_tools.get_ha_status() for _ in range(3)))
+
+    assert [r["error_code"] for r in results] == ["adom_lock_error"] * 3, results
+    assert all("'lab'" in r["message"] for r in results)
+    assert methods_and_urls(fmg.sent[mark:]).count(("exec", "sys/login/user")) == 1
