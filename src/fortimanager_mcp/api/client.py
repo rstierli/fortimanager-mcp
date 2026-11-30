@@ -1096,8 +1096,10 @@ class FortiManagerClient:
         logged out, a new session logged in, and True returned for one retry.
 
         ``generation`` is the reconnect generation the denied request went out
-        under. Concurrent calls share one probe and one login: a call that
-        finds a newer generation retries on the new session unprobed.
+        under. Concurrent calls on an ended session share one probe and one
+        login: a call that finds a newer generation retries on the new session
+        unprobed. Concurrent denials on a live session each send their own
+        probe.
 
         An ADOM lock belongs to the session (measured on 8.0.2), so the locks
         recorded as held ended with it. They leave the held-locks list, and
