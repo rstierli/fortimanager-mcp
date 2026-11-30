@@ -901,8 +901,13 @@ UNCONFIRMED = (
 
 @pytest.mark.parametrize(
     ("check", "logout", "confirmed"),
-    [("none", "none", False), ("none", "answered", True), ("minus-11", "none", True)],
-    ids=["neither-answered", "logout-answered", "check-answered-minus-11"],
+    [
+        ("none", "none", False),
+        ("none", "page", False),
+        ("none", "answered", True),
+        ("minus-11", "none", True),
+    ],
+    ids=["neither-answered", "logout-answered-by-a-page", "logout-answered", "check-minus-11"],
 )
 async def test_lost_locks_say_whether_fortimanager_confirmed_the_end(
     fmg: Sessions, monkeypatch: pytest.MonkeyPatch, check: str, logout: str, confirmed: bool
@@ -910,7 +915,8 @@ async def test_lost_locks_say_whether_fortimanager_confirmed_the_end(
     """A -11 to the check, or an answered logout, confirms that the session
     and its locks ended. With neither, FortiManager may still hold the
     session and its lock until the session times out (which outcomes count
-    as an ended session is unchanged)."""
+    as an ended session is unchanged). A page that is not JSON, such as a
+    proxy's 502, is not FortiManager's answer to the logout."""
     tool_client("session", monkeypatch)
     assert (await system_tools.lock_adom("lab"))["status"] == "success"
     fmg.answers["/sys/ha/status"] = DENIED
@@ -920,6 +926,8 @@ async def test_lost_locks_say_whether_fortimanager_confirmed_the_end(
         fmg.answers["/sys/status"] = DENIED
     if logout == "none":
         fmg.instead[("session-1", "sys/logout")] = None
+    elif logout == "page":
+        fmg.instead[("session-1", "sys/logout")] = (502, b"<html><body>502</body></html>")
 
     result = await system_tools.get_ha_status()
 
@@ -955,3 +963,31 @@ async def test_a_retry_of_a_request_sent_on_the_session_that_lost_the_locks_is_r
         ("get", "/sys/ha/status", "session-1"),
         *ENDED_UNDER,
     ]
+
+
+async def test_a_waiter_that_swallows_the_notice_is_told_again(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read and add_model_device meet the ended session at once. The read
+    runs the new login and its result names the lock first. The lookup of
+    add_model_device got its -11 on the ended session too, and the tool
+    swallows the error of that lookup: its next requests are refused as
+    well, so neither its serial lookup nor its add goes out."""
+    tools_client(monkeypatch, dvm_tools)
+    fmg.answers["/dvmdb/adom/lab/device/branch9"] = (-3, "Object does not exist", None)
+    await lock_then_end(fmg)
+    mark = len(fmg.sent)
+
+    read, add = await asyncio.gather(
+        system_tools.get_ha_status(),
+        dvm_tools.add_model_device(
+            adom="lab", name="branch9", serial_number="FGVM00TM00000009", confirm=True
+        ),
+    )
+
+    assert read["error_code"] == "adom_lock_error", read
+    assert add["error_code"] == "adom_lock_error", add
+    after = methods_and_urls(fmg.sent[mark:])
+    assert ("get", "/dvmdb/adom/lab/device") not in after
+    assert ("exec", "/dvm/cmd/add/device") not in after
+    assert ("get", "/dvmdb/adom/lab/device/branch9", "session-1") in fmg.sent[mark:]
