@@ -585,6 +585,45 @@ def validate_device_name(device: str) -> str:
     return device
 
 
+def validate_proxy_device_name(device: str, vdom_argument: str = "vdom") -> str:
+    """Validate a device name that becomes a ``/sys/proxy/json`` target.
+
+    As validate_device_name, without the ``[vdom]`` suffix. A proxy target
+    names a device or a group only: ``name[root]`` selects no VDOM, and
+    FortiManager 8.0.2 answered it with -11 "No permission for the resource"
+    (measured by the maintainer on #142). The VDOM goes into the proxied
+    resource as ``?vdom=``, which every proxy tool sends from its ``vdom``.
+    ``vdom_argument`` names the tool argument the refusal points at.
+    """
+    if isinstance(device, str) and "[" in device:
+        raise ValidationError(
+            f"Invalid device name '{device.strip()}' for a read through the device "
+            f"proxy: name the device alone and pass the VDOM as {vdom_argument}."
+        )
+    return validate_device_name(device)
+
+
+def validate_vdom_name(vdom: str) -> str:
+    """Validate a VDOM name: 1-64 letters, digits, ``_`` or ``-``.
+
+    The rule this module already applies to a VDOM name in the install
+    scopes and in the ``name[vdom]`` suffix, and device_group_tools in its
+    own check: the ADOM name pattern. It is this repo's rule; FortiOS's own
+    limit is not written down here. validate_object_name, used for ``vdom``
+    elsewhere, also lets dots, colons, parentheses and spaces through, and
+    up to 79 characters (#142 review).
+    """
+    if not vdom or not vdom.strip():
+        raise ValidationError("VDOM name cannot be empty")
+    vdom = vdom.strip()
+    if not ADOM_PATTERN.fullmatch(vdom):
+        raise ValidationError(
+            f"Invalid VDOM name '{vdom}'. "
+            "Must be 1-64 characters, alphanumeric, underscore, or hyphen only."
+        )
+    return vdom
+
+
 def validate_device_dict_list(devices: Any) -> list[dict[str, Any]]:
     """Check a bulk device-ADD argument really is a list of dicts.
 

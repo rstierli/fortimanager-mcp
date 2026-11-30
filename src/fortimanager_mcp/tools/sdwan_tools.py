@@ -30,6 +30,8 @@ from fortimanager_mcp.utils.validation import (
     validate_install_scope,
     validate_limit,
     validate_object_name,
+    validate_proxy_device_name,
+    validate_vdom_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -663,8 +665,8 @@ async def get_device_sdwan_monitor(
 
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
-        vdom = validate_object_name(vdom, "VDOM") if vdom else None
+        device = validate_proxy_device_name(device)
+        vdom = validate_vdom_name(vdom) if vdom else None
         target = [f"/adom/{adom}/device/{device}"]
         members = await client.proxy_call(
             action="get",
@@ -823,8 +825,8 @@ async def get_device_bgp_status(
 
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
-        vdom = validate_object_name(vdom, "VDOM") if vdom else None
+        device = validate_proxy_device_name(device)
+        vdom = validate_vdom_name(vdom) if vdom else None
     except Exception as e:
         msg, code = client_safe_error(e)
         return {"error": msg, "error_code": code}
@@ -1005,7 +1007,9 @@ async def _hub_side(
     hub_underlay = _first(match.get("interface"))
     hub_info.update({"tunnel": hub_tunnel, "underlay": hub_underlay})
 
-    interfaces, err = await _live_get(client, adom, hub, "/api/v2/monitor/system/interface", vdom)
+    interfaces, err = await _live_get(
+        client, adom, hub, "/api/v2/monitor/system/interface?include_vlan=true", vdom
+    )
     if err:
         unverified.append(f"hub interface status: {err}")
     elif isinstance(interfaces, dict) and isinstance(interfaces.get(hub_underlay), dict):
@@ -1131,6 +1135,7 @@ async def diagnose_ipsec_tunnel(
     adom: str | None = None,
     vdom: str = "root",
     hub_device: str | None = None,
+    hub_vdom: str | None = None,
 ) -> dict[str, Any]:
     """Diagnose why an IPsec overlay tunnel is down, underlay first.
 
@@ -1154,8 +1159,11 @@ async def diagnose_ipsec_tunnel(
         tunnel: Phase1-interface name (e.g. "HUB1-VPN2")
         adom: ADOM of the device (default: DEFAULT_ADOM or "root")
         vdom: VDOM of the tunnel (default "root"). The gateway and every
-            live read are taken from it, on the hub as well
+            live read are taken from it, on the hub as well unless
+            ``hub_vdom`` is given
         hub_device: Optional hub device to check the far side on
+        hub_vdom: VDOM of the hub's dial-up gateway (default: ``vdom``).
+            Only with ``hub_device``
 
     Returns:
         dict: device, tunnel, verdict, explanation, next_steps, evidence
@@ -1168,11 +1176,14 @@ async def diagnose_ipsec_tunnel(
 
     try:
         adom = validate_adom(adom or get_default_adom())
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         tunnel = validate_object_name(tunnel, "phase1-interface")
-        vdom = validate_object_name(vdom, "VDOM")
+        vdom = validate_vdom_name(vdom)
         if hub_device is not None:
-            hub_device = validate_device_name(hub_device)
+            hub_device = validate_proxy_device_name(hub_device, "hub_vdom")
+        if hub_vdom and hub_device is None:
+            raise ValidationError("hub_vdom is only read with hub_device")
+        hub_vdom = validate_vdom_name(hub_vdom) if hub_vdom else vdom
 
         try:
             gateway = await client.get_device_ipsec_phase1_interface(
@@ -1209,9 +1220,11 @@ async def diagnose_ipsec_tunnel(
 
     # The live reads name the VDOM the gateway was read from. Unnamed, the
     # device answers for a VDOM of its own choice, and a tunnel that lives in
-    # another one reads as absent, which is the tunnel_down verdict.
+    # another one reads as absent, which is the tunnel_down verdict. Without
+    # include_vlan the monitor leaves VLAN interfaces out, and a VLAN
+    # underlay's link goes unseen.
     interfaces, err = await _live_get(
-        client, adom, device, "/api/v2/monitor/system/interface", vdom
+        client, adom, device, "/api/v2/monitor/system/interface?include_vlan=true", vdom
     )
     if err:
         unverified.append(f"interface status: {err}")
@@ -1259,7 +1272,7 @@ async def diagnose_ipsec_tunnel(
     }
     if hub_device:
         evidence["hub"] = await _hub_side(
-            client, adom, hub_device, vdom, network_id, underlay_ev.get("ip"), unverified
+            client, adom, hub_device, hub_vdom, network_id, underlay_ev.get("ip"), unverified
         )
 
     verdict, explanation, next_steps = _verdict(tunnel, underlay, evidence)
