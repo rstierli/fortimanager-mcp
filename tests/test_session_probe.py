@@ -1055,3 +1055,47 @@ async def test_the_install_on_restore_of_a_clone_stops_at_lost_locks(
     assert result["policy_targets_restored"] == []
     restores = [s for s in fmg.sent[mark:] if s[0] == "update"]
     assert restores == [("update", first_restore, "session-1")]
+
+
+async def test_calls_retrying_after_a_rejected_new_login_share_it(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads went out on the session and got no answer, so they wait to
+    be retried. Meanwhile another call finds the session ended, and the new
+    login is rejected. The two retries find no session and share that
+    login's error: one login in all, not one more per retry."""
+    client = tool_client("session", monkeypatch)
+    await client.connect()
+    fmg.ended.add("session-1")
+    fmg.instead[("session-1", "/dvmdb/adom")] = None
+    fmg.login = (-22, "Login fail")
+    mark = len(fmg.sent)
+
+    results = await asyncio.gather(
+        system_tools.list_adoms(), system_tools.list_adoms(), system_tools.get_ha_status()
+    )
+
+    assert [r["error_code"] for r in results] == ["authentication_error"] * 3, results
+    assert methods_and_urls(fmg.sent[mark:]).count(("exec", "sys/login/user")) == 1
+
+
+async def test_calls_waiting_on_a_failed_reconnect_share_it(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an API token, two calls are denied at once and each reconnects.
+    The second waits while the first one's check of the token is refused:
+    it gets that error, and no second check of the token goes out."""
+    client = tool_client("token", monkeypatch)
+    await client.connect()
+    fmg.answers["/sys/ha/status"] = DENIED
+    fmg.answers["/sys/status"] = DENIED
+    mark = len(fmg.sent)
+
+    results = await asyncio.gather(system_tools.get_ha_status(), system_tools.get_ha_status())
+
+    assert [r["error_code"] for r in results] == ["authentication_error"] * 2, results
+    assert methods_and_urls(fmg.sent[mark:]) == [
+        ("get", "/sys/ha/status"),
+        ("get", "/sys/ha/status"),
+        ("get", "/sys/status"),
+    ]

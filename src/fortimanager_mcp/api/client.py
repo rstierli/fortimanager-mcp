@@ -972,6 +972,9 @@ class FortiManagerClient:
         reconnect_left = 1
         attempt = 0
         sent_on: int | None = None
+        # Failed connects before this call's first attempt; one after it is
+        # shared with this call (see the reconnect below).
+        failures = self._failed_connects
         while True:
             # Also before a retry: another call may have lost the locks since,
             # maybe with the session this request went out on.
@@ -990,6 +993,14 @@ class FortiManagerClient:
                         logger.warning(
                             "FortiManager session invalid; reconnecting once and retrying"
                         )
+                        if (
+                            self._failed_connects != failures
+                            and self._last_connect_error is not None
+                        ):
+                            # A connect failed after this call's request went
+                            # out, e.g. while it waited out a retry backoff: its
+                            # error, not one more login (lockout threshold 3).
+                            raise self._last_connect_error from exc
                         await self._force_reconnect()
                         continue
                     if await self._relogin_if_ended(generation):
@@ -1040,16 +1051,26 @@ class FortiManagerClient:
         generation counter and return without tearing the revived connection
         back down. A stale session still reports ``is_connected`` locally, so
         the generation counter — not ``is_connected`` — is what detects a
-        peer's reconnect.
+        peer's reconnect. A caller that waited behind a connect that failed
+        gets its error instead of a login of its own, as in
+        :meth:`ensure_connected`.
         """
         observed = self._reconnect_generation
+        failures = self._failed_connects
         async with self._reconnect_lock:
             if self._reconnect_generation != observed:
                 # A concurrent caller already reconnected while we waited.
                 return
+            if self._failed_connects != failures and self._last_connect_error is not None:
+                raise self._last_connect_error
             self._connected = False
             self._fmg = None
-            await self.connect()
+            try:
+                await self.connect()
+            except Exception as e:
+                self._last_connect_error = e
+                self._failed_connects += 1
+                raise
             self._reconnect_generation += 1
 
     def _is_session_minus_11(self, exc: Exception) -> bool:
