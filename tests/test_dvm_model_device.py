@@ -948,6 +948,22 @@ class TestBlueprintAddRunsAsTask:
         assert client.add_device.call_args.kwargs["flags"] == ["create_task"]
         client.get_task.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_an_answer_without_a_task_id_is_not_reported_as_done(self) -> None:
+        """Only the task says whether the device was created and the
+        blueprint's steps ran. An answer that names none leaves nothing to
+        follow."""
+        client = _task_client()
+        client.add_device = AsyncMock(return_value={"device": {"name": "branch5"}})
+        result = await self._add(client)
+        client.get_task.assert_not_called()
+        assert result["status"] == "success", result
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5, but its answer named "
+            "no task to follow, so whether the device was created and the blueprint's "
+            "steps ran is not known. Check with get_device before retrying"
+        )
+
 
 class TestTaskErrorsAreScrubbed:
     """Task history detail is device/FMG text: scrubbed and bounded (L8)."""
@@ -1136,6 +1152,48 @@ class TestAddAnswerThatIsNotADict:
     """The add went through and its answer carries no dict (pyfmg hands back
     whatever the reply held as ``data``). The device exists, so the tool must
     not answer an error for it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [None, [], "OK"])
+    async def test_the_result_says_device_is_what_was_sent(self, answer: Any) -> None:
+        """The add without a blueprint is done when FortiManager answers it
+        with code 0, but the answer holds no record to echo."""
+        client = _absent(MagicMock())
+        client.add_device = AsyncMock(return_value=answer)
+        with patch.object(dvm_tools, "get_fmg_client", return_value=client):
+            result = await dvm_tools.add_model_device(
+                adom="root", name="branch1", serial_number=_SERIAL
+            )
+        assert result["status"] == "success", result
+        assert result["message"] == (
+            "Model device branch1 added successfully. FortiManager's answer to the add "
+            "held no object, so 'device' is the configuration that was sent, not "
+            "FortiManager's record."
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [None, [], "OK"])
+    async def test_a_blueprint_add_without_a_task_is_not_reported_as_done(
+        self, answer: Any
+    ) -> None:
+        """A blueprint add runs as a task, and only the task says whether the
+        device was created and the blueprint's steps ran. An answer that names
+        no task leaves nothing to follow."""
+        client = _task_client()
+        client.add_device = AsyncMock(return_value=answer)
+        result = await TestBlueprintAddRunsAsTask()._add(client)
+        assert client.add_device.call_args.kwargs["flags"] == ["create_task", "nonblocking"]
+        client.get_task.assert_not_called()
+        assert result["status"] == "success", result
+        assert "task_id" not in result
+        assert result["device"]["name"] == "branch5"
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5, but its answer named "
+            "no task to follow, so whether the device was created and the blueprint's "
+            "steps ran is not known. Check with get_device before retrying. FortiManager's "
+            "answer to the add held no object, so 'device' is the configuration that was "
+            "sent, not FortiManager's record."
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("answer", [None, [], "OK"])

@@ -1258,10 +1258,24 @@ async def add_model_device(
             # unknown.
             secret = await _secret_variable_names(client, adom)
             echoed["meta variables"] = _mask_meta_echo(echoed["meta variables"], secret)
+        message = f"Model device {name} added successfully"
+        if as_task and not task_id:
+            # Only the task says whether the device was created and the
+            # blueprint's steps ran, and the answer named none.
+            message = (
+                f"FortiManager accepted the add of model device {name}, but its answer "
+                "named no task to follow, so whether the device was created and the "
+                "blueprint's steps ran is not known. Check with get_device before retrying"
+            )
+        if not isinstance(result, dict):
+            message += (
+                ". FortiManager's answer to the add held no object, so 'device' is the "
+                "configuration that was sent, not FortiManager's record."
+            )
         return {
             "status": "success",
             "device": echoed,
-            "message": f"Model device {name} added successfully",
+            "message": message,
             **({"task_id": task_id} if task_id else {}),
             **({"unverified_references": unverified} if unverified else {}),
         }
