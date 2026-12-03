@@ -165,10 +165,14 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
 #: (``extension-controller`` answers "Invalid url" on 7.4.13).
 #: ``monitor/system/available-certificates`` gives each certificate parsed
 #: (``valid_to``, ``status`` valid/expired, issuer, ``is_ca``).
+#: ``monitor/system/lte-modem/status`` is the built-in LTE modem (FortiGate
+#: and FortiWiFi 40F-3G4G): signal (RSRP, RSRQ, RSSI, SNR), SIM slot and
+#: status, carrier, connection state.
 _EXACT_PATHS: frozenset[str] = frozenset(
     {
         "monitor/extender-controller/extender",
         "monitor/system/available-certificates",
+        "monitor/system/lte-modem/status",
     }
 )
 
@@ -206,11 +210,14 @@ _SECRET_KEY = re.compile(r"passw|passphrase|secret|psk|private[-_]?key|api[-_]?k
 
 #: Subscriber identifiers a modem reply carries (FortiExtender
 #: ``modem1.imsi``, ``esn_imei``, ``sim1.iccid``, ``phone_number``, the CDMA
-#: profile's NAI and SPIs). Not secrets, but personal and SIM data: masked by
-#: name like a secret, and refused as a selector. Whole-word match, so a field
-#: such as ``lessons`` is untouched.
+#: profile's NAI and SPIs; the built-in modem's ``imei``, ``msisdn``,
+#: ``active_sim.iccid``, its ``profile.apn`` and the serving ``cell_id``).
+#: Not secrets, but personal, SIM and location data: masked by name like a
+#: secret, and refused as a selector. Whole-word match, so a field such as
+#: ``lessons`` or ``cellular`` is untouched.
 _SUBSCRIBER_KEY = re.compile(
-    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number|nai|aaa[-_]spi|ha[-_]spi)(?:$|[-_.])",
+    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number|nai|aaa[-_]spi|ha[-_]spi"
+    r"|apn|cell[-_]?id)(?:$|[-_.])",
     re.I,
 )
 

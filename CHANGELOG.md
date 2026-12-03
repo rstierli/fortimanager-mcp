@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Device API reads:** `query_device_api` allows `cmdb/vpn.certificate` (local, CA and remote certificate tables; `private-key` and the passwords are masked by name, a PEM key by value), `monitor/system/available-certificates` (each certificate parsed: `valid_from`/`valid_to`, `status` valid or expired, issuer, `is_ca`), `monitor/extender-controller/extender` (FortiExtender status, modem and signal) and `monitor/utm` (antivirus counters, application categories, blacklisted-certificate count). The certificate monitor and the FortiExtender path are allowed exactly, with nothing below them, because FortiExtender's reset, upgrade and diagnose sit there. `extender-controller` is the FortiOS 7.4 spelling: `extension-controller/extender` answered "Invalid url" on 7.4.13. Measured read-only on FortiOS 7.4.13 through FortiManager 7.6.8.
+- **Device API reads:** `query_device_api` allows `cmdb/vpn.certificate` (local, CA and remote certificate tables; `private-key` and the passwords are masked by name, a PEM key by value), `monitor/system/available-certificates` (each certificate parsed: `valid_from`/`valid_to`, `status` valid or expired, issuer, `is_ca`), `monitor/extender-controller/extender` (FortiExtender status, modem and signal), `monitor/system/lte-modem/status` (the built-in LTE modem of the FortiGate and FortiWiFi 40F-3G4G: RSRP, RSRQ, RSSI, SNR, SIM status, carrier, connection state) and `monitor/utm` (antivirus counters, application categories, blacklisted-certificate count). The certificate monitor, the FortiExtender path and the LTE modem status are allowed exactly, with nothing below them, because FortiExtender's reset, upgrade and diagnose sit there. `extender-controller` is the FortiOS 7.4 spelling: `extension-controller/extender` answered "Invalid url" on 7.4.13. Measured read-only on FortiOS 7.4.13 through FortiManager 7.6.8.
 
 ### Security
 
-- **Subscriber identifiers:** modem replies carry IMSI, IMEI (`esn_imei`), ICCID, MSISDN and phone numbers, and the CDMA profile's NAI and SPIs. They are masked by field name like secrets and refused as row selectors, so a `filter` can't test them. A FortiExtender reply returned IMSI, IMEI and ICCID in clear before this.
+- **Subscriber identifiers:** modem replies carry IMSI, IMEI (`esn_imei`), ICCID, MSISDN and phone numbers, the CDMA profile's NAI and SPIs, the APN and the serving cell ID. They are masked by field name like secrets and refused as row selectors, so a `filter` can't test them. A FortiExtender reply returned IMSI, IMEI and ICCID in clear before this.
 
 ### Fixed
 

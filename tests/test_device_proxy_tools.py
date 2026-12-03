@@ -723,3 +723,73 @@ class TestUtmMonitor:
     def test_a_sibling_spelling_is_refused(self) -> None:
         with pytest.raises(device_proxy_tools.ValidationError):
             device_proxy_tools._validate_path("/api/v2/monitor/utm-extra/stats")
+
+
+class TestBuiltInLteModem:
+    """The built-in LTE modem's status: allowed exactly, identifiers masked."""
+
+    def test_status_is_allowed(self) -> None:
+        path = "/api/v2/monitor/system/lte-modem/status"
+        assert device_proxy_tools._validate_path(path) == path
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/monitor/system/lte-modem",
+            "/api/v2/monitor/system/lte-modem/status/x",
+            "/api/v2/monitor/system/lte-modem/upgrade",
+            "/api/v2/monitor/system/lte-modem/sim-info",
+        ],
+    )
+    def test_children_and_siblings_are_refused(self, path: str) -> None:
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_path(path)
+
+    @pytest.mark.asyncio
+    async def test_identifiers_are_masked_and_signal_passes(self) -> None:
+        reply = {
+            "status": "enable",
+            "imei": "350000000000001",
+            "esn": "0",
+            "meid": "0",
+            "msisdn": "6420000000",
+            "cell_id": "1234567",
+            "roaming": False,
+            "signal": {"lte": {"rssi": -70, "rsrq": -16, "rsrp": -102, "snr": 7}},
+            "active_sim": {
+                "slot": 1,
+                "status": "ready",
+                "iccid": "8964000000000000001",
+                "imsi": "530000000000001",
+                "carrier": "Example",
+            },
+            "profile": {"profile_name": "p1", "apn": "example.apn"},
+            "connection_status_ipv4": "connected",
+        }
+        r = (await _query(_client(_envelope(reply)), "/api/v2/monitor/system/lte-modem/status"))[
+            "results"
+        ]
+        for value in (
+            r["imei"],
+            r["esn"],
+            r["meid"],
+            r["msisdn"],
+            r["cell_id"],
+            r["active_sim"]["iccid"],
+            r["active_sim"]["imsi"],
+            r["profile"]["apn"],
+        ):
+            assert value == MASK_VALUE
+        assert r["signal"]["lte"] == {"rssi": -70, "rsrq": -16, "rsrp": -102, "snr": 7}
+        assert r["active_sim"]["status"] == "ready"
+        assert r["active_sim"]["carrier"] == "Example"
+        assert r["profile"]["profile_name"] == "p1"
+        assert r["connection_status_ipv4"] == "connected"
+
+    @pytest.mark.parametrize("field", ["profile.apn", "cell_id", "lte_physical_cellid", "msisdn"])
+    def test_new_fields_are_refused_as_selectors(self, field: str) -> None:
+        assert device_proxy_tools._is_secret_field(field)
+
+    @pytest.mark.parametrize("field", ["cellular", "happen", "snapshot", "cells"])
+    def test_ordinary_fields_are_not_matched(self, field: str) -> None:
+        assert not device_proxy_tools._SUBSCRIBER_KEY.search(field)
