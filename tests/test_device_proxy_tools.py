@@ -593,3 +593,203 @@ class TestCommunityChildTableSelectors:
 
     def test_plain_fields_are_not(self) -> None:
         assert not device_proxy_tools._is_secret_field("name")
+
+
+class TestCertificatesAndFortiExtender:
+    """Certificate tables, the parsed certificate monitor and the FortiExtender
+    live read: allowed, with private keys and subscriber identifiers masked."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/cmdb/vpn.certificate/local",
+            "/api/v2/cmdb/vpn.certificate/ca",
+            "/api/v2/cmdb/vpn.certificate/remote",
+            "/api/v2/cmdb/vpn.certificate/local/Fortinet_Factory",
+            "/api/v2/monitor/system/available-certificates",
+            "/api/v2/monitor/extender-controller/extender",
+        ],
+    )
+    def test_paths_are_allowed(self, path: str) -> None:
+        assert device_proxy_tools._validate_path(path) == path
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/monitor/extender-controller/extender/reset",
+            "/api/v2/monitor/extender-controller/extender/upgrade",
+            "/api/v2/monitor/extender-controller/extender/diagnose",
+            "/api/v2/monitor/extender-controller",
+            "/api/v2/monitor/extension-controller/extender",
+            "/api/v2/monitor/system/available-certificates/x",
+            "/api/v2/monitor/vpn-certificate/local/import",
+        ],
+    )
+    def test_children_and_siblings_are_refused(self, path: str) -> None:
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_path(path)
+
+    @pytest.mark.asyncio
+    async def test_certificate_secrets_are_masked(self) -> None:
+        pem = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n-----END ENCRYPTED PRIVATE KEY-----"
+        client = _client(
+            _envelope(
+                [
+                    {
+                        "name": "srv",
+                        "private-key": pem,
+                        "password": "ENC x",
+                        "scep-password": "y",
+                        "est-http-password": "z",
+                        "certificate": "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
+                    }
+                ]
+            )
+        )
+        entry = (await _query(client, "/api/v2/cmdb/vpn.certificate/local"))["results"][0]
+        for field in ("private-key", "password", "scep-password", "est-http-password"):
+            assert entry[field] == MASK_VALUE
+        assert entry["certificate"].startswith("-----BEGIN CERTIFICATE-----")
+
+    @pytest.mark.asyncio
+    async def test_subscriber_identifiers_are_masked(self) -> None:
+        reply = [
+            {
+                "name": "fex1",
+                "system": {"error": 0, "ip": "192.0.2.10"},
+                "modem1": {
+                    "imsi": "530000000000001",
+                    "esn_imei": "350000000000001",
+                    "signal_rsrp": -95,
+                    "connect_status": "connected",
+                    "cdma_profile": {"NAI": "a@b", "aaa_spi": 1, "ha_spi": 2, "status": "x"},
+                    "sim1": {
+                        "iccid": "8964000000000000001",
+                        "imsi": "530000000000001",
+                        "phone_number": "6420000000",
+                        "is_active": True,
+                    },
+                },
+            }
+        ]
+        entry = (
+            await _query(_client(_envelope(reply)), "/api/v2/monitor/extender-controller/extender")
+        )["results"][0]
+        m = entry["modem1"]
+        for value in (
+            m["imsi"],
+            m["esn_imei"],
+            m["sim1"]["iccid"],
+            m["sim1"]["imsi"],
+            m["sim1"]["phone_number"],
+            m["cdma_profile"]["NAI"],
+            m["cdma_profile"]["aaa_spi"],
+            m["cdma_profile"]["ha_spi"],
+        ):
+            assert value == MASK_VALUE
+        assert m["signal_rsrp"] == -95
+        assert m["connect_status"] == "connected"
+        assert m["sim1"]["is_active"] is True
+        assert m["cdma_profile"]["status"] == "x"
+
+    @pytest.mark.parametrize("field", ["modem1.imsi", "sim1.iccid", "esn_imei", "phone_number"])
+    def test_subscriber_fields_are_refused_as_selectors(self, field: str) -> None:
+        assert device_proxy_tools._is_secret_field(field)
+
+    @pytest.mark.parametrize("field", ["lessons", "domain", "signal_rsrp", "snail", "ha-mode"])
+    def test_ordinary_fields_are_not_subscriber_fields(self, field: str) -> None:
+        assert not device_proxy_tools._SUBSCRIBER_KEY.search(field)
+
+
+class TestUtmMonitor:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/monitor/utm/antivirus/stats",
+            "/api/v2/monitor/utm/application-categories",
+            "/api/v2/monitor/utm/blacklisted-certificates/statistics",
+        ],
+    )
+    def test_utm_reads_are_allowed(self, path: str) -> None:
+        assert device_proxy_tools._validate_path(path) == path
+
+    def test_utm_lookup_parameters_are_not_forwarded(self) -> None:
+        for name in ("url", "hosts", "id"):
+            with pytest.raises(device_proxy_tools.ValidationError):
+                device_proxy_tools._validate_params(
+                    {name: "x"}, None, "/api/v2/monitor/utm/rating-lookup"
+                )
+
+    def test_a_sibling_spelling_is_refused(self) -> None:
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_path("/api/v2/monitor/utm-extra/stats")
+
+
+class TestBuiltInLteModem:
+    """The built-in LTE modem's status: allowed exactly, identifiers masked."""
+
+    def test_status_is_allowed(self) -> None:
+        path = "/api/v2/monitor/system/lte-modem/status"
+        assert device_proxy_tools._validate_path(path) == path
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/monitor/system/lte-modem",
+            "/api/v2/monitor/system/lte-modem/status/x",
+            "/api/v2/monitor/system/lte-modem/upgrade",
+            "/api/v2/monitor/system/lte-modem/sim-info",
+        ],
+    )
+    def test_children_and_siblings_are_refused(self, path: str) -> None:
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_path(path)
+
+    @pytest.mark.asyncio
+    async def test_identifiers_are_masked_and_signal_passes(self) -> None:
+        reply = {
+            "status": "enable",
+            "imei": "350000000000001",
+            "esn": "0",
+            "meid": "0",
+            "msisdn": "6420000000",
+            "cell_id": "1234567",
+            "roaming": False,
+            "signal": {"lte": {"rssi": -70, "rsrq": -16, "rsrp": -102, "snr": 7}},
+            "active_sim": {
+                "slot": 1,
+                "status": "ready",
+                "iccid": "8964000000000000001",
+                "imsi": "530000000000001",
+                "carrier": "Example",
+            },
+            "profile": {"profile_name": "p1", "apn": "example.apn"},
+            "connection_status_ipv4": "connected",
+        }
+        r = (await _query(_client(_envelope(reply)), "/api/v2/monitor/system/lte-modem/status"))[
+            "results"
+        ]
+        for value in (
+            r["imei"],
+            r["esn"],
+            r["meid"],
+            r["msisdn"],
+            r["cell_id"],
+            r["active_sim"]["iccid"],
+            r["active_sim"]["imsi"],
+            r["profile"]["apn"],
+        ):
+            assert value == MASK_VALUE
+        assert r["signal"]["lte"] == {"rssi": -70, "rsrq": -16, "rsrp": -102, "snr": 7}
+        assert r["active_sim"]["status"] == "ready"
+        assert r["active_sim"]["carrier"] == "Example"
+        assert r["profile"]["profile_name"] == "p1"
+        assert r["connection_status_ipv4"] == "connected"
+
+    @pytest.mark.parametrize("field", ["profile.apn", "cell_id", "lte_physical_cellid", "msisdn"])
+    def test_new_fields_are_refused_as_selectors(self, field: str) -> None:
+        assert device_proxy_tools._is_secret_field(field)
+
+    @pytest.mark.parametrize("field", ["cellular", "happen", "snapshot", "cells"])
+    def test_ordinary_fields_are_not_matched(self, field: str) -> None:
+        assert not device_proxy_tools._SUBSCRIBER_KEY.search(field)
