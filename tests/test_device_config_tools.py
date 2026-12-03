@@ -1038,19 +1038,19 @@ class TestTheRadioModeIsReadByName:
         mock_client: FortiManagerClient,
         mock_fmg_instance: MagicMock,
         coded: dict[str, Any],
-        named: dict[str, Any],
+        named: Any,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        def read(*_: Any, **__: Any) -> tuple[int, dict[str, Any]]:
+        def read(*_: Any, **__: Any) -> tuple[int, Any]:
             profile = named if mock_fmg_instance.verbose is True else coded
-            return 0, {"name": "AP-profile", **profile}
+            return 0, ({"name": "AP-profile", **profile} if isinstance(profile, dict) else profile)
 
         mock_fmg_instance.verbose = False
         mock_fmg_instance.get.side_effect = read
         mock_fmg_instance.update.return_value = (0, {"name": "AP-profile"})
         with patch.object(device_config_tools, "get_fmg_client", return_value=mock_client):
             result: dict[str, Any] = await device_config_tools.assign_vap_to_wtp_profile(
-                device="FGT-01", profile="AP-profile", vap="TEST", radios=[1], **kwargs
+                device="FGT-01", profile="AP-profile", vap="TEST", **{"radios": [1], **kwargs}
             )
         return result
 
@@ -1127,6 +1127,300 @@ class TestTheRadioModeIsReadByName:
         assert "mode 'monitor'" in result["error"]
         assert "switch_to_manual" not in result["error"]
         mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("switch_to_manual", [False, True])
+    @pytest.mark.parametrize(
+        "plain", [{"mode": 3, "band": 1}, {"mode": "monitor", "band": 1}], ids=["code", "name"]
+    )
+    @pytest.mark.parametrize("named", [{}, []], ids=["left-out", "empty-reply"])
+    async def test_a_radio_the_read_by_name_leaves_out_is_refused(
+        self,
+        mock_client: FortiManagerClient,
+        mock_fmg_instance: MagicMock,
+        named: Any,
+        plain: dict[str, Any],
+        switch_to_manual: bool,
+    ) -> None:
+        """The plain read holds the radio with its mode as a code, or as a name
+        beside a code, and the read by name does not hold it. Its mode is then
+        not known: it may be a monitor radio, which serves no SSID."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": plain},
+            named,
+            switch_to_manual=switch_to_manual,
+        )
+
+        assert result == {
+            "error": "radio-1 of profile 'AP-profile' missing from the read by name: its "
+            "mode could not be read by name, so whether it serves SSIDs is not known. "
+            "Nothing was changed.",
+            "error_code": "unexpected_response",
+        }
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_radio_left_out_by_name_is_refused_with_no_mode_in_the_plain_read_too(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        """A radio with no mode in the plain read counts as an AP radio. Left
+        out of the read by name it is refused all the same: that read did not
+        give the radio at all."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"vap-all": 72, "vaps": ["corp"]}},
+            {},
+            switch_to_manual=True,
+        )
+
+        assert result["error_code"] == "unexpected_response"
+        assert result["error"].startswith(
+            "radio-1 of profile 'AP-profile' missing from the read by name:"
+        )
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_radio_in_neither_read_is_still_written(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        """Pin today's known gap: radio-2 is absent from both reads but is
+        still written. This preserves existing behaviour; it does not say
+        that inventing the radio is wanted."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"mode": 1, "vap-all": 71, "vaps": ["corp"]}},
+            {"radio-1": {"mode": "ap", "vap-all": "manual", "vaps": ["corp"]}},
+            radios=[1, 2],
+            switch_to_manual=True,
+        )
+
+        assert result.get("success") is True
+        assert mock_fmg_instance.update.call_args.kwargs["data"] == {
+            "radio-1": {"mode": 1, "vap-all": "manual", "vaps": ["corp", "TEST"]},
+            "radio-2": {"vap-all": "manual", "vaps": ["TEST"]},
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("switch_to_manual", [False, True])
+    @pytest.mark.parametrize(
+        "plain", [{"mode": 3, "band": 1}, {"mode": "monitor", "band": 1}], ids=["code", "name"]
+    )
+    @pytest.mark.parametrize(
+        "named",
+        [
+            {"radio-1": {}},
+            {"radio-1": {"band": ["802.11ax-5G"]}},
+            {"radio-1": {"mode": None, "band": ["802.11ax-5G"]}},
+            {"radio-1": {"vap-all": "manual", "vaps": ["corp"]}},
+        ],
+        ids=["empty", "no-mode", "mode-null", "no-mode-but-manual"],
+    )
+    async def test_a_radio_read_by_name_without_a_mode_is_refused(
+        self,
+        mock_client: FortiManagerClient,
+        mock_fmg_instance: MagicMock,
+        named: dict[str, Any],
+        plain: dict[str, Any],
+        switch_to_manual: bool,
+    ) -> None:
+        """The plain read holds a mode other than "ap" (a code, or a name
+        beside a code), and the read by name gives the radio without one. It
+        may be a monitor radio. It counted as an AP radio and was written to
+        as manual: with switch_to_manual, or without it when the read by name
+        kept vap-all manual."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": plain},
+            named,
+            switch_to_manual=switch_to_manual,
+        )
+
+        assert result == {
+            "error": "radio-1 of profile 'AP-profile' without a mode in the read by name: "
+            "its mode could not be read by name, so whether it serves SSIDs is not known. "
+            "Nothing was changed.",
+            "error_code": "unexpected_response",
+        }
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("radios", "named", "error"),
+        [
+            (
+                [1, 1],
+                {},
+                "radio-1 of profile 'AP-profile' missing from the read by name: its mode "
+                "could not be read by name, so whether it serves SSIDs is not known. "
+                "Nothing was changed.",
+            ),
+            (
+                [2, 1, 2],
+                {"radio-2": {"band": ["802.11ax-5G"]}},
+                "radio-1, radio-2 of profile 'AP-profile' without a mode in the read by name: "
+                "its mode could not be read by name, so whether it serves SSIDs is not known. "
+                "Nothing was changed.",
+            ),
+        ],
+        ids=["selected-twice", "left-out-and-without-a-mode"],
+    )
+    async def test_each_radio_not_read_by_name_is_named_once(
+        self,
+        mock_client: FortiManagerClient,
+        mock_fmg_instance: MagicMock,
+        radios: list[int],
+        named: dict[str, Any],
+        error: str,
+    ) -> None:
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"mode": 3, "band": 1}, "radio-2": {"mode": 3, "band": 1}},
+            named,
+            radios=radios,
+            switch_to_manual=True,
+        )
+
+        assert result == {"error": error, "error_code": "unexpected_response"}
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "radio_2",
+        [None, {"band": ["802.11ax-5G"]}],
+        ids=["radio-2-left-out", "radio-2-without-a-mode"],
+    )
+    async def test_a_monitor_radio_is_named_before_a_radio_not_read_by_name(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock, radio_2: Any
+    ) -> None:
+        """radio-1 is a monitor radio, read by name. radio-2 could not be read
+        by name. The refusal says radio-1 is not an AP radio, whatever radio-2
+        turns out to be."""
+        named: dict[str, Any] = {"radio-1": {"mode": "monitor", "band": ["802.11ax-5G"]}}
+        if radio_2 is not None:
+            named["radio-2"] = radio_2
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {"radio-1": {"mode": 3, "band": 1}, "radio-2": {"mode": 3, "band": 1}},
+            named,
+            radios=[1, 2],
+            switch_to_manual=True,
+        )
+
+        assert result["error_code"] == "validation_error"
+        assert result["error"].startswith(
+            "radio-1 (mode 'monitor') of profile 'AP-profile' not an AP radio"
+        )
+        assert "radio-2" not in result["error"]
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_not_manual_radio_is_named_before_a_radio_without_a_mode_by_name(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        """radio-1 is known to be in tunnel mode. radio-2 has no mode by
+        name. The more specific tunnel-mode refusal names radio-1 first."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            {
+                "radio-1": {"mode": 1, "vap-all": 72, "band": 1},
+                "radio-2": {"mode": 3, "vap-all": 71, "band": 1},
+            },
+            {
+                "radio-1": {
+                    "mode": "ap",
+                    "vap-all": "tunnel",
+                    "band": ["802.11ax-5G"],
+                },
+                "radio-2": {"vap-all": "manual", "band": ["802.11ax-5G"]},
+            },
+            radios=[1, 2],
+        )
+
+        assert result["error_code"] == "validation_error"
+        assert result["error"].startswith(
+            "radio-1 (vap-all 'tunnel') of profile 'AP-profile' not in manual mode"
+        )
+        assert "radio-2" not in result["error"]
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_six_ghz_refusal_is_named_before_a_radio_without_a_mode_by_name(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock
+    ) -> None:
+        """radio-1 is 6 GHz and the VAP is WPA2. radio-2 has no mode by
+        name. The more specific WPA2 refusal names radio-1 first."""
+        coded = {
+            "radio-1": {"mode": 1, "vap-all": 71, "band": 1},
+            "radio-2": {"mode": 3, "vap-all": 71, "band": 1},
+        }
+        named = {
+            "radio-1": {
+                "mode": "ap",
+                "vap-all": "manual",
+                "band": ["802.11ax-6G"],
+            },
+            "radio-2": {"vap-all": "manual", "band": ["802.11ax-6G"]},
+        }
+
+        def read(url: str, **_: Any) -> tuple[int, dict[str, Any]]:
+            if "/wireless-controller/vap/TEST" in url:
+                return 0, {"name": "TEST", "security": "wpa2-only-personal"}
+            profile = named if mock_fmg_instance.verbose is True else coded
+            return 0, {"name": "AP-profile", **profile}
+
+        mock_fmg_instance.verbose = False
+        mock_fmg_instance.get.side_effect = read
+        with patch.object(device_config_tools, "get_fmg_client", return_value=mock_client):
+            result = await device_config_tools.assign_vap_to_wtp_profile(
+                device="FGT-01",
+                profile="AP-profile",
+                vap="TEST",
+                radios=[1, 2],
+            )
+
+        assert result["error_code"] == "validation_error"
+        assert "wpa2-only-personal" in result["error"]
+        assert "radio(s) [1]" in result["error"]
+        assert "radio-2" not in result["error"]
+        mock_fmg_instance.update.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "coded",
+        [
+            {"radio-1": {"vap-all": 72, "vaps": ["corp"]}},
+            {"radio-1": {"mode": "ap", "vap-all": 72, "vaps": ["corp"]}},
+        ],
+        ids=["no-mode-in-either-read", "ap-in-the-plain-read"],
+    )
+    async def test_an_ap_radio_without_a_mode_by_name_is_still_switched_when_asked(
+        self, mock_client: FortiManagerClient, mock_fmg_instance: MagicMock, coded: dict[str, Any]
+    ) -> None:
+        """A radio with no mode in the plain read is an AP radio (the
+        default), and so is one the plain read calls "ap". Neither needs its
+        mode from the read by name."""
+        result = await self._assign(
+            mock_client,
+            mock_fmg_instance,
+            coded,
+            {"radio-1": {"vap-all": "tunnel", "vaps": ["corp"]}},
+            switch_to_manual=True,
+        )
+
+        assert result.get("success") is True
+        assert mock_fmg_instance.update.call_args.kwargs["data"]["radio-1"] == {
+            **coded["radio-1"],
+            "vap-all": "manual",
+            "vaps": ["corp", "TEST"],
+        }
 
     @pytest.mark.asyncio
     async def test_the_switch_names_what_the_radio_broadcasts_afterwards(

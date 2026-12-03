@@ -101,6 +101,34 @@ class TestBulkScopeIsValidated:
         mock_fmg_instance.add.assert_not_called()
 
     @pytest.mark.parametrize(("module", "tool"), BULK_TOOLS)
+    @pytest.mark.parametrize(
+        "devices",
+        [[{"name": "FGT-1[dmz]", "vdom": "root"}], [{"name": "FGT-1[dmz]"}]],
+    )
+    @pytest.mark.asyncio
+    async def test_a_vdom_in_the_name_is_refused(
+        self,
+        mock_client: FortiManagerClient,
+        mock_fmg_instance: MagicMock,
+        module: Any,
+        tool: str,
+        devices: Any,
+    ) -> None:
+        """The VDOM of an entry goes in "vdom". "FGT-1[dmz]" with "vdom": "root"
+        named two VDOMs in one entry, and went out as given."""
+        mock_fmg_instance.add.return_value = (0, {})
+
+        with patch.object(module, "get_fmg_client", return_value=mock_client):
+            result = await getattr(module, tool)(adom="root", template="T1", devices=devices)
+
+        assert result == {
+            "error": "devices[0] name 'FGT-1[dmz]' carries a [vdom] suffix. "
+            "Pass the device name alone and the VDOM as 'vdom'.",
+            "error_code": "validation_error",
+        }
+        mock_fmg_instance.add.assert_not_called()
+
+    @pytest.mark.parametrize(("module", "tool"), BULK_TOOLS)
     @pytest.mark.asyncio
     async def test_a_padded_entry_is_sent_stripped(
         self,
