@@ -21,16 +21,18 @@ from pydantic import ValidationError as PydanticValidationError
 from fortimanager_mcp import __version__
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.utils.adom_locks import release_held_locks
-from fortimanager_mcp.utils.config import get_settings
+from fortimanager_mcp.utils.config import SingleLineLogFormatter, get_settings
 from fortimanager_mcp.utils.errors import client_safe_error
 
 # Get settings
 settings = get_settings()
 
 # Configure logging
+console_handler = logging.StreamHandler()
+console_handler.setFormatter(SingleLineLogFormatter(settings.LOG_FORMAT))
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL),
-    format=settings.LOG_FORMAT,
+    handlers=[console_handler],
 )
 logger = logging.getLogger(__name__)
 
