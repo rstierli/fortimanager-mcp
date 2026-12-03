@@ -114,6 +114,11 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
     "monitor/wifi/ap_status",
     "monitor/wifi/interfering_ap",
     "monitor/wifi/rogue_ap",
+    # UTM counters and lists (FortiOS 7.4.13: antivirus/stats, application-categories,
+    # blacklisted-certificates/statistics answer; counts and category names only).
+    # The lookups below it (app-lookup, rating-lookup) need parameters that
+    # _ALLOWED_PARAMS doesn't forward, so they answer with an error.
+    "monitor/utm",
     "monitor/user/device",
     "monitor/user/firewall",
     "monitor/user/banned",

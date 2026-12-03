@@ -699,3 +699,27 @@ class TestCertificatesAndFortiExtender:
     @pytest.mark.parametrize("field", ["lessons", "domain", "signal_rsrp", "snail", "ha-mode"])
     def test_ordinary_fields_are_not_subscriber_fields(self, field: str) -> None:
         assert not device_proxy_tools._SUBSCRIBER_KEY.search(field)
+
+
+class TestUtmMonitor:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/monitor/utm/antivirus/stats",
+            "/api/v2/monitor/utm/application-categories",
+            "/api/v2/monitor/utm/blacklisted-certificates/statistics",
+        ],
+    )
+    def test_utm_reads_are_allowed(self, path: str) -> None:
+        assert device_proxy_tools._validate_path(path) == path
+
+    def test_utm_lookup_parameters_are_not_forwarded(self) -> None:
+        for name in ("url", "hosts", "id"):
+            with pytest.raises(device_proxy_tools.ValidationError):
+                device_proxy_tools._validate_params(
+                    {name: "x"}, None, "/api/v2/monitor/utm/rating-lookup"
+                )
+
+    def test_a_sibling_spelling_is_refused(self) -> None:
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_path("/api/v2/monitor/utm-extra/stats")
