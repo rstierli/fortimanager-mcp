@@ -141,6 +141,9 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
     "cmdb/system.dhcp/server",
     "cmdb/system.snmp",
     "cmdb/vpn.ipsec",
+    # Certificates: private-key and the passwords are masked by name (_SECRET_KEY),
+    # a PEM key by value; the certificate itself is public.
+    "cmdb/vpn.certificate",
     "cmdb/switch-controller",
     "cmdb/wireless-controller",
     "cmdb/user/group",
@@ -149,6 +152,19 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
     "cmdb/webfilter/profile",
     "cmdb/antivirus/profile",
     "cmdb/dnsfilter/profile",
+)
+
+#: Paths allowed exactly, never with anything below them, because a sibling
+#: below acts on the device (FortiExtender reset, upgrade, diagnose) or isn't
+#: needed. ``monitor/extender-controller/extender`` is the FortiOS 7.4 spelling
+#: (``extension-controller`` answers "Invalid url" on 7.4.13).
+#: ``monitor/system/available-certificates`` gives each certificate parsed
+#: (``valid_to``, ``status`` valid/expired, issuer, ``is_ca``).
+_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "monitor/extender-controller/extender",
+        "monitor/system/available-certificates",
+    }
 )
 
 #: Segments that name a file export or a dump. None of the allowed prefixes
@@ -182,6 +198,16 @@ _ALLOWED_PARAMS = frozenset(
 )
 
 _SECRET_KEY = re.compile(r"passw|passphrase|secret|psk|private[-_]?key|api[-_]?key|token", re.I)
+
+#: Subscriber identifiers a modem reply carries (FortiExtender
+#: ``modem1.imsi``, ``esn_imei``, ``sim1.iccid``, ``phone_number``, the CDMA
+#: profile's NAI and SPIs). Not secrets, but personal and SIM data: masked by
+#: name like a secret, and refused as a selector. Whole-word match, so a field
+#: such as ``lessons`` is untouched.
+_SUBSCRIBER_KEY = re.compile(
+    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number|nai|aaa[-_]spi|ha[-_]spi)(?:$|[-_.])",
+    re.I,
+)
 
 #: Path segments that name an SNMP community table. The community string
 #: is the entry's ``name`` (``config system snmp community`` / ``edit 1`` /
@@ -227,8 +253,10 @@ _MAX_DEPTH = 32
 
 def _is_secret_key(key: str) -> bool:
     """True for a field name that holds, or may hold, a secret."""
-    return key.replace("_", "-").lower() in CONFIG_TEXT_SECRET_DIRECTIVES or bool(
-        _SECRET_KEY.search(key)
+    return (
+        key.replace("_", "-").lower() in CONFIG_TEXT_SECRET_DIRECTIVES
+        or bool(_SECRET_KEY.search(key))
+        or bool(_SUBSCRIBER_KEY.search(key))
     )
 
 
@@ -307,10 +335,12 @@ def _validate_path(path: str) -> str:
         raise ValidationError(
             "file export and dump paths (backup, download, dump, file, ...) are refused"
         )
-    if not any(_under(relative, prefix) for prefix in _ALLOWED_PREFIXES):
+    if relative not in _EXACT_PATHS and not any(
+        _under(relative, prefix) for prefix in _ALLOWED_PREFIXES
+    ):
         # Relative spellings on purpose: client_safe_error scrubs anything
         # that starts with /api/ from a message.
-        allowed = ", ".join(_ALLOWED_PREFIXES)
+        allowed = ", ".join(_ALLOWED_PREFIXES) + "; exactly: " + ", ".join(sorted(_EXACT_PATHS))
         raise ValidationError(
             f"path api/v2/{relative} is not in the read allowlist. Allowed, relative "
             f"to api/v2 and each with everything below it: {allowed}"
