@@ -699,6 +699,38 @@ class TestCertificatesAndFortiExtender:
     @pytest.mark.parametrize("field", ["lessons", "domain", "signal_rsrp", "snail", "ha-mode"])
     def test_ordinary_fields_are_not_subscriber_fields(self, field: str) -> None:
         assert not device_proxy_tools._SUBSCRIBER_KEY.search(field)
+        assert not device_proxy_tools._SUBSCRIBER_ID_KEY.search(field)
+
+    @pytest.mark.asyncio
+    async def test_identifiers_pass_when_the_setting_is_off(self) -> None:
+        reply = [
+            {
+                "name": "fex1",
+                "modem1": {
+                    "imsi": "530000000000001",
+                    "esn_imei": "350000000000001",
+                    "cdma_profile": {"NAI": "a@b", "aaa_spi": 1, "ha_spi": 2},
+                    "sim1": {"iccid": "8964000000000000001", "phone_number": "6420000000"},
+                    "apn": "example.apn",
+                    "cell_id": "1234567",
+                },
+            }
+        ]
+        with patch.object(device_proxy_tools, "_mask_subscriber_ids", return_value=False):
+            entry = (
+                await _query(
+                    _client(_envelope(reply)), "/api/v2/monitor/extender-controller/extender"
+                )
+            )["results"][0]
+            assert not device_proxy_tools._is_secret_field("sim1.iccid")
+            assert device_proxy_tools._is_secret_field("cdma_profile.NAI")
+        m = entry["modem1"]
+        assert m["imsi"] == "530000000000001"
+        assert m["esn_imei"] == "350000000000001"
+        assert m["sim1"]["iccid"] == "8964000000000000001"
+        assert m["sim1"]["phone_number"] == "6420000000"
+        for value in (m["cdma_profile"]["NAI"], m["cdma_profile"]["aaa_spi"], m["apn"], m["cell_id"]):
+            assert value == MASK_VALUE
 
 
 class TestUtmMonitor:

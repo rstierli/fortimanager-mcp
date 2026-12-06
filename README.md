@@ -222,6 +222,12 @@ DEFAULT_ADOM=root
 # MASKING_ENABLED=false
 # FMG_MASKING_KEY=
 
+# SIM and handset identifiers in modem replies (IMSI, ICCID, IMEI/ESN/MEID,
+# MSISDN, phone number) are masked by default. A service provider that
+# identifies its cellular circuits by them can turn this off; the CDMA NAI
+# and SPIs, the APN and the serving cell ID stay masked either way.
+# FMG_MASK_SUBSCRIBER_IDS=true
+
 # Safety Guardrails (optional - strict by default)
 # FMG_SCRIPT_SAFETY=strict    # Block dangerous CLI commands in scripts (factory-reset, reboot, etc.)
 # FMG_POLICY_SAFETY=strict    # Block overly permissive policies (srcaddr=all + dstaddr=all + accept)

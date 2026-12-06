@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Subscriber identifiers:** modem replies carry IMSI, IMEI (`esn_imei`), ICCID, MSISDN and phone numbers, the CDMA profile's NAI and SPIs, the APN and the serving cell ID. They are masked by field name like secrets and refused as row selectors, so a `filter` can't test them. A FortiExtender reply returned IMSI, IMEI and ICCID in clear before this.
+- **Subscriber identifiers:** modem replies carry IMSI, IMEI (`esn_imei`), ICCID, MSISDN and phone numbers, the CDMA profile's NAI and SPIs, the APN and the serving cell ID. They are masked by field name like secrets and refused as row selectors, so a `filter` can't test them. A FortiExtender reply returned IMSI, IMEI and ICCID in clear before this. `FMG_MASK_SUBSCRIBER_IDS=false` lets the SIM and handset identifiers (IMSI, ICCID, IMEI/ESN/MEID, MSISDN, phone number) through for an operator that identifies its circuits by them; the NAI, SPIs, APN and cell ID stay masked.
 
 ### Fixed
 

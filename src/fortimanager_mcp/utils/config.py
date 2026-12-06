@@ -160,6 +160,14 @@ class Settings(BaseSettings):
         "masked: they route follow-up calls.",
     )
 
+    FMG_MASK_SUBSCRIBER_IDS: bool = Field(
+        default=True,
+        description="Mask the SIM and handset identifiers in modem replies (IMSI, ICCID, "
+        "IMEI/ESN/MEID, MSISDN, phone number) and refuse them as row selectors. A "
+        "service provider identifies its cellular circuits by these, so it may turn "
+        "this off. The CDMA NAI and SPIs, the APN and the serving cell ID stay masked.",
+    )
+
     FMG_MASKING_KEY: str | None = Field(
         default=None,
         description="FPE key (32/48/64 hex chars) for masking. Read here so it resolves "

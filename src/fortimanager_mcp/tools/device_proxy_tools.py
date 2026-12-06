@@ -215,11 +215,20 @@ _SECRET_KEY = re.compile(r"passw|passphrase|secret|psk|private[-_]?key|api[-_]?k
 #: Not secrets, but personal, SIM and location data: masked by name like a
 #: secret, and refused as a selector. Whole-word match, so a field such as
 #: ``lessons`` or ``cellular`` is untouched.
-_SUBSCRIBER_KEY = re.compile(
-    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number|nai|aaa[-_]spi|ha[-_]spi"
-    r"|apn|cell[-_]?id)(?:$|[-_.])",
+#: The SIM and handset identifiers (_SUBSCRIBER_ID_KEY) follow
+#: FMG_MASK_SUBSCRIBER_IDS; the rest (_SUBSCRIBER_KEY) are always masked.
+_SUBSCRIBER_ID_KEY = re.compile(
+    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number)(?:$|[-_.])",
     re.I,
 )
+_SUBSCRIBER_KEY = re.compile(
+    r"(?:^|[-_.])(?:nai|aaa[-_]spi|ha[-_]spi|apn|cell[-_]?id)(?:$|[-_.])",
+    re.I,
+)
+
+
+def _mask_subscriber_ids() -> bool:
+    return bool(get_settings().FMG_MASK_SUBSCRIBER_IDS)
 
 #: Path segments that name an SNMP community table. The community string
 #: is the entry's ``name`` (``config system snmp community`` / ``edit 1`` /
@@ -269,6 +278,7 @@ def _is_secret_key(key: str) -> bool:
         key.replace("_", "-").lower() in CONFIG_TEXT_SECRET_DIRECTIVES
         or bool(_SECRET_KEY.search(key))
         or bool(_SUBSCRIBER_KEY.search(key))
+        or (bool(_SUBSCRIBER_ID_KEY.search(key)) and _mask_subscriber_ids())
     )
 
 
