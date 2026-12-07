@@ -255,9 +255,6 @@ class FortiManagerClient:
         # full timeout.
         self._failed_connects = 0
         self._last_connect_error: Exception | None = None
-        # The reconnect generation whose new login failed, and its error,
-        # for the calls that got -11 on that session (_relogin_if_ended).
-        self._failed_relogin: tuple[int, Exception] | None = None
         # pyfmg is a synchronous requests-based library and its session is not
         # thread-safe, so every pyfmg call runs in a worker thread (keeping the
         # event loop responsive) but under this lock (keeping calls serialized,
@@ -406,9 +403,6 @@ class FortiManagerClient:
             self._connected = True
             self._ever_connected = True
             self._unreachable = False
-            # A session is open: a failed new login before it is no answer
-            # for a -11 on this one (_relogin_if_ended).
-            self._failed_relogin = None
             logger.info("Successfully connected to FortiManager")
 
         except AuthenticationError:
@@ -943,9 +937,6 @@ class FortiManagerClient:
         retries_left = self.max_retries
         reconnect_left = 1
         attempt = 0
-        # Failed connects before this call's first attempt; one after it is
-        # shared with this call (see the reconnect below).
-        failures = self._failed_connects
         while True:
             # The session the request goes out on. A -11 from a session that
             # a concurrent call has replaced since is retried unprobed.
@@ -960,14 +951,6 @@ class FortiManagerClient:
                         logger.warning(
                             "FortiManager session invalid; reconnecting once and retrying"
                         )
-                        if (
-                            self._failed_connects != failures
-                            and self._last_connect_error is not None
-                        ):
-                            # A connect failed after this call's request went
-                            # out, e.g. while it waited out a retry backoff: its
-                            # error, not one more login (lockout threshold 3).
-                            raise self._last_connect_error from exc
                         await self._force_reconnect()
                         continue
                     if await self._relogin_if_ended(generation):
@@ -1018,26 +1001,16 @@ class FortiManagerClient:
         generation counter and return without tearing the revived connection
         back down. A stale session still reports ``is_connected`` locally, so
         the generation counter — not ``is_connected`` — is what detects a
-        peer's reconnect. A caller that waited behind a connect that failed
-        gets its error instead of a login of its own, as in
-        :meth:`ensure_connected`.
+        peer's reconnect.
         """
         observed = self._reconnect_generation
-        failures = self._failed_connects
         async with self._reconnect_lock:
             if self._reconnect_generation != observed:
                 # A concurrent caller already reconnected while we waited.
                 return
-            if self._failed_connects != failures and self._last_connect_error is not None:
-                raise self._last_connect_error
             self._connected = False
             self._fmg = None
-            try:
-                await self.connect()
-            except Exception as e:
-                self._last_connect_error = e
-                self._failed_connects += 1
-                raise
+            await self.connect()
             self._reconnect_generation += 1
 
     def _is_session_minus_11(self, exc: Exception) -> bool:
@@ -1071,12 +1044,6 @@ class FortiManagerClient:
         async with self._reconnect_lock:
             if self._reconnect_generation != generation:
                 return True
-            failed = self._failed_relogin
-            if failed is not None and failed[0] == generation:
-                # The new login after this session failed while this call
-                # waited: its error, not one more login. Three in a burst
-                # reach FortiManager's default lockout threshold.
-                raise failed[1]
             old = self._fmg if self._connected else None
             if old is not None and await self._session_answers(old):
                 return False
@@ -1100,11 +1067,6 @@ class FortiManagerClient:
             try:
                 await self.connect()
             except Exception as e:
-                # Shared with the calls waiting here and in ensure_connected;
-                # a call that comes later makes its own attempt.
-                self._failed_relogin = (generation, e)
-                self._last_connect_error = e
-                self._failed_connects += 1
                 if lost:
                     raise ADOMLockError(f"{_locks_lost(lost)} Logging in again failed: {e}") from e
                 raise
