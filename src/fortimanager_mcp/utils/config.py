@@ -28,12 +28,27 @@ _LOG_CONTROL_ESCAPES = str.maketrans(
         "\f": r"\f",
         "\u2028": r"\u2028",
         "\u2029": r"\u2029",
+        # The bidi embedding, override and isolate controls, which reorder
+        # how a terminal or viewer shows the text after them.
+        **{
+            chr(code): rf"\u{code:04x}" for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+        },
+        # Escaped so that every other backslash in the line starts an escape:
+        # a backslash-n FortiManager wrote reads as \\n, a line break as \n.
+        "\\": r"\\",
     }
 )
 
 
 class SingleLineLogFormatter(logging.Formatter):
-    """Render bounded log records with unsafe controls escaped."""
+    r"""Render bounded log records with unsafe controls escaped.
+
+    In the line, ``\\`` is a backslash of the record and every other
+    backslash starts an escape the formatter wrote (``\n``, ``\xHH``,
+    ``\uHHHH`` and the rest of Python's string escapes), so reading the
+    escapes gives the record back. A line that ends with the truncation
+    marker was cut at the bound, which can fall inside an escape.
+    """
 
     def format(self, record: logging.LogRecord) -> str:
         """Escape controls and truncate the fully rendered record."""

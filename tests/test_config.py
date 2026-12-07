@@ -198,6 +198,58 @@ class TestLogHandlers:
         finally:
             handler.close()
 
+    def test_handlers_escape_a_backslash_so_a_literal_backslash_n_is_not_a_line_break(
+        self,
+    ) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        message = "FortiManager wrote \\n here\nand a real line break there"
+
+        try:
+            assert handler.format(self._record(message)) == (
+                r"FortiManager wrote \\n here\nand a real line break there"
+            )
+        finally:
+            handler.close()
+
+    def test_handlers_escape_bidi_controls_like_the_line_separators(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        message = "".join(chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+
+        try:
+            assert handler.format(self._record(message)) == (
+                r"\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+            )
+        finally:
+            handler.close()
+
+    def test_a_reader_gets_the_record_back_by_reading_the_escapes(self) -> None:
+        """``\\\\`` is a backslash; any other backslash starts an escape.
+
+        The escapes are Python's string escapes, so the ``unicode_escape``
+        codec turns the line back into the record.
+        """
+        handler = self._settings()._get_log_handlers()[0]
+        message = "a\\nb\\\nc\td\x1b[0m\x7f\u2028\u202e\\x41\\"
+
+        try:
+            rendered = handler.format(self._record(message))
+
+            assert rendered == r"a\\nb\\\nc" + "\t" + r"d\x1b[0m\x7f\u2028\u202e\\x41\\"
+            assert rendered.encode("ascii").decode("unicode_escape") == message
+        finally:
+            handler.close()
+
+    def test_handlers_bound_the_record_after_escaping(self) -> None:
+        """The bound counts the escaped line; a cut can fall inside an escape."""
+        handler = self._settings()._get_log_handlers()[0]
+        marker = "... (truncated)"
+
+        try:
+            assert handler.format(self._record("\\" * 8_192)) == r"\\" * 8_192
+            assert handler.format(self._record("\\" * 8_193)) == (r"\\" * 8_184 + "\\" + marker)
+        finally:
+            handler.close()
+
     def test_server_startup_handler_escapes_controls(self) -> None:
         from fortimanager_mcp import server
 
