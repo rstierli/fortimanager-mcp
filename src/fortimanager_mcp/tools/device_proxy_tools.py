@@ -42,8 +42,8 @@ from fortimanager_mcp.utils.validation import (
     ValidationError,
     redact_config_text_secrets,
     validate_adom,
-    validate_device_name,
     validate_object_name,
+    validate_proxy_device_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -499,7 +499,7 @@ async def query_device_api(
 
     try:
         adom = validate_adom(adom)
-        device = validate_device_name(device)
+        device = validate_proxy_device_name(device)
         path = _validate_path(path)
         query = _validate_params(params, vdom, path)
         raw = await client.proxy_call(

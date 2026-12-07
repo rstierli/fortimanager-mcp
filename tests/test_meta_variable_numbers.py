@@ -145,6 +145,66 @@ async def test_a_number_that_is_not_finite_is_refused(
     client.get_metadata_variables.assert_not_awaited()
 
 
+#: Floats that would not be stored as the number sent: str() writes a small
+#: fraction with an exponent (1e-05), and 1e23 as an integer is
+#: 99999999999999991611392.
+NOT_AS_SENT = [0.00001, 1e-7, 1.5e-7, 1e23]
+#: A number is judged after JSON parsing. A whole number the float holds
+#: exactly is stored as that integer (1e22 is, 1e23 is not), and any other
+#: float as Python writes it, so 123456789.123456789 and 7.10 do not keep
+#: the digits sent: a value whose digits matter goes as a string.
+AS_PARSED = [
+    (123456789012345.0, "123456789012345"),
+    (0.123456789012345, "0.123456789012345"),
+    (1e15, "1000000000000000"),
+    (0.0001, "0.0001"),
+    (1e16, "10000000000000000"),
+    (2e16, "20000000000000000"),
+    (1e22, "10000000000000000000000"),
+    (1234567890123456.0, "1234567890123456"),
+    (9007199254740992.0, "9007199254740992"),
+    (0.1234567890123456, "0.1234567890123456"),
+    (123456789012345.6, "123456789012345.6"),
+    (123456789.123456789, "123456789.12345679"),
+    (7.10, "7.1"),
+]
+
+
+@ROUTES
+@pytest.mark.parametrize("value", NOT_AS_SENT)
+@pytest.mark.parametrize(
+    ("tool", "arguments", "param"),
+    [
+        ("check_device_variables", CHECK, "expected"),
+        ("add_model_device", ADD, "meta_variables"),
+    ],
+)
+async def test_a_float_not_stored_as_sent_is_refused(
+    client: Any, route: Any, tool: str, arguments: dict[str, Any], param: str, value: float
+) -> None:
+    result = await route(tool, {**arguments, param: {"branch_id": value}})
+    assert result == {
+        "status": "error",
+        "error_code": "validation_error",
+        "message": "Meta-variable 'branch_id' is a number that would not be stored as "
+        "sent (its text has an exponent, or it is a whole number the float does not hold "
+        "exactly); pass the value as a string",
+    }
+    client.add_device.assert_not_awaited()
+    client.get_metadata_variables.assert_not_awaited()
+
+
+@ROUTES
+@pytest.mark.parametrize(("value", "stored"), AS_PARSED)
+async def test_any_other_float_is_stored_as_parsed(
+    client: Any, route: Any, value: float, stored: str
+) -> None:
+    result = await route("add_model_device", {**ADD, "meta_variables": {"branch_id": value}})
+    assert result["status"] == "success", result
+    sent = client.add_device.call_args.kwargs["device"]["meta variables"]
+    assert sent == {"branch_id": stored}
+
+
 @pytest.mark.parametrize(
     ("tool", "param"),
     [("check_device_variables", "expected"), ("add_model_device", "meta_variables")],

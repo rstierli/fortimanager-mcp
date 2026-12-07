@@ -186,6 +186,13 @@ class TestLimitSettings:
         assert settings.MCP_MAX_REQUEST_BYTES > 0
         assert settings.MCP_MAX_CONCURRENT_REQUESTS > 0
 
+    def test_the_default_body_limit_is_the_sdks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Above 4 MiB the SDK refuses a body by itself, so a larger default never applied."""
+        monkeypatch.setenv("FORTIMANAGER_HOST", "test-fmg.example.com")
+        monkeypatch.delenv("MCP_MAX_REQUEST_BYTES", raising=False)
+
+        assert Settings().MCP_MAX_REQUEST_BYTES == 4 * 1024 * 1024
+
     def test_zero_opts_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Zero disables each guard; negative values are rejected outright."""
         monkeypatch.setenv("FORTIMANAGER_HOST", "test-fmg.example.com")

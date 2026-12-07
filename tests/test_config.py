@@ -1,5 +1,9 @@
 """Tests for configuration management."""
 
+import io
+import logging
+from pathlib import Path
+
 import pytest
 
 from fortimanager_mcp.utils.config import Settings
@@ -77,6 +81,131 @@ class TestSettings:
 
         monkeypatch.setenv("MCP_ALLOWED_HOSTS", "")
         assert Settings().MCP_ALLOWED_HOSTS == []
+
+
+class TestLogHandlers:
+    """Tests for log records emitted by configured handlers."""
+
+    @staticmethod
+    def _settings(log_file: Path | None = None) -> Settings:
+        return Settings(
+            FORTIMANAGER_HOST="test-fmg.example.com",
+            LOG_FORMAT="%(message)s",
+            LOG_FILE=log_file,
+        )
+
+    @staticmethod
+    def _record(message: str) -> logging.LogRecord:
+        return logging.LogRecord(
+            name="fortimanager_mcp.test",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg=message,
+            args=(),
+            exc_info=None,
+        )
+
+    def test_handlers_escape_controls_but_leave_tab_unchanged(self, tmp_path: Path) -> None:
+        log_file = tmp_path / "server.log"
+        handlers = self._settings(log_file)._get_log_handlers()
+        console_output = io.StringIO()
+        assert isinstance(handlers[0], logging.StreamHandler)
+        handlers[0].setStream(console_output)
+        message = (
+            "".join(chr(code) for code in range(0x20))
+            + "".join(chr(code) for code in range(0x7F, 0xA0))
+            + "\u2028\u2029"
+        )
+        expected = (
+            r"\x00\x01\x02\x03\x04\x05\x06\x07\x08"
+            "\t"
+            r"\n\v\f\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17"
+            r"\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f\x80\x81\x82"
+            r"\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e"
+            r"\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a"
+            r"\x9b\x9c\x9d\x9e\x9f\u2028\u2029"
+        )
+
+        try:
+            for handler in handlers:
+                handler.handle(self._record(message))
+
+            assert console_output.getvalue() == expected + "\n"
+            assert log_file.read_text() == expected + "\n"
+        finally:
+            for handler in handlers:
+                handler.close()
+
+    def test_stream_handler_escapes_exception_traceback_as_one_line(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        output = io.StringIO()
+        assert isinstance(handler, logging.StreamHandler)
+        handler.setStream(output)
+
+        try:
+            try:
+                raise RuntimeError("first\n\x1b[31msecond")
+            except RuntimeError as exc:
+                record = self._record("request failed")
+                record.exc_info = (type(exc), exc, exc.__traceback__)
+                handler.handle(record)
+
+            rendered = output.getvalue()
+            assert rendered.startswith(r"request failed\nTraceback (most recent call last):\n")
+            assert rendered.endswith(r"RuntimeError: first\n\x1b[31msecond" + "\n")
+            assert rendered.count("\n") == 1
+            assert "\x1b" not in rendered
+        finally:
+            handler.close()
+
+    def test_handlers_bound_the_whole_rendered_record(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        marker = "... (truncated)"
+
+        try:
+            assert handler.format(self._record("x" * 16_384)) == "x" * 16_384
+            assert handler.format(self._record("x" * 16_385)) == (
+                "x" * (16_384 - len(marker)) + marker
+            )
+        finally:
+            handler.close()
+
+    def test_handlers_bound_the_rendered_exception_traceback(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        marker = "... (truncated)"
+
+        try:
+            try:
+                raise RuntimeError("x" * 20_000)
+            except RuntimeError as exc:
+                record = self._record("request failed")
+                record.exc_info = (type(exc), exc, exc.__traceback__)
+
+            rendered = handler.format(record)
+
+            assert len(rendered) == 16_384
+            assert rendered.endswith(marker)
+        finally:
+            handler.close()
+
+    def test_handlers_leave_short_single_line_messages_unchanged(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        message = "FortiManager request failed for caf\u00e9.example.com"
+
+        try:
+            assert handler.format(self._record(message)) == message
+        finally:
+            handler.close()
+
+    def test_server_startup_handler_escapes_controls(self) -> None:
+        from fortimanager_mcp import server
+
+        rendered = server.console_handler.format(self._record("request\n\x1b[31mfailed"))
+
+        assert rendered.endswith(r" - request\n\x1b[31mfailed")
+        assert "\n" not in rendered
+        assert "\x1b" not in rendered
 
 
 class TestSafetyDefaultsAreShippedStrict:

@@ -13,6 +13,35 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 # Compute project root (3 levels up from this file: utils -> fortimanager_mcp -> src -> project)
 _PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
 _ENV_FILE = _PROJECT_ROOT / ".env"
+_MAX_LOG_RECORD_LENGTH = 16_384
+_LOG_TRUNCATION_MARKER = "... (truncated)"
+_LOG_CONTROL_ESCAPES = str.maketrans(
+    {
+        **{
+            chr(code): rf"\x{code:02x}"
+            for code in range(0xA0)
+            if code != ord("\t") and (code < 0x20 or code >= 0x7F)
+        },
+        "\n": r"\n",
+        "\r": r"\r",
+        "\v": r"\v",
+        "\f": r"\f",
+        "\u2028": r"\u2028",
+        "\u2029": r"\u2029",
+    }
+)
+
+
+class SingleLineLogFormatter(logging.Formatter):
+    """Render bounded log records with unsafe controls escaped."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Escape controls and truncate the fully rendered record."""
+        rendered = super().format(record).translate(_LOG_CONTROL_ESCAPES)
+        if len(rendered) > _MAX_LOG_RECORD_LENGTH:
+            prefix_length = _MAX_LOG_RECORD_LENGTH - len(_LOG_TRUNCATION_MARKER)
+            return rendered[:prefix_length] + _LOG_TRUNCATION_MARKER
+        return rendered
 
 
 class Settings(BaseSettings):
@@ -133,14 +162,14 @@ class Settings(BaseSettings):
 
     # MCP HTTP Request Bounds
     MCP_MAX_REQUEST_BYTES: int = Field(
-        default=10 * 1024 * 1024,
+        default=4 * 1024 * 1024,
         ge=0,
         description="Maximum accepted HTTP request body, in bytes. The Streamable HTTP "
         "transport buffers the whole body before decoding it, so an unbounded body is an "
-        "unbounded allocation. Oversize requests get 413. The MCP SDK also refuses any body "
-        "over 4 MiB with 413 by itself (mcp 2.0 to 2.3), so a value above 4 MiB has no effect, "
-        "the default included. Set 0 to turn off this server's own check; the SDK's limit "
-        "stays.",
+        "unbounded allocation. Oversize requests get 413. The default, 4 MiB, is the limit "
+        "the MCP SDK applies to any body by itself (mcp 2.0 to 2.3), so a value above it has "
+        "no effect; set a lower value to refuse smaller bodies. Set 0 to turn off this "
+        "server's own check; the SDK's limit stays.",
     )
 
     MCP_MAX_CONCURRENT_REQUESTS: int = Field(
@@ -370,14 +399,14 @@ class Settings(BaseSettings):
         # Console handler (always enabled)
         console_handler = logging.StreamHandler()
         console_handler.setLevel(getattr(logging, self.LOG_LEVEL))
-        console_handler.setFormatter(logging.Formatter(self.LOG_FORMAT))
+        console_handler.setFormatter(SingleLineLogFormatter(self.LOG_FORMAT))
         handlers.append(console_handler)
 
         # File handler (if configured)
         if self.LOG_FILE:
             file_handler = logging.FileHandler(self.LOG_FILE)
             file_handler.setLevel(getattr(logging, self.LOG_LEVEL))
-            file_handler.setFormatter(logging.Formatter(self.LOG_FORMAT))
+            file_handler.setFormatter(SingleLineLogFormatter(self.LOG_FORMAT))
             handlers.append(file_handler)
 
         return handlers

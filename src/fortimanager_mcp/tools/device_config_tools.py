@@ -1231,6 +1231,28 @@ async def assign_vap_to_wtp_profile(
                 "error_code": "validation_error",
             }
 
+        # A radio the plain read holds and the read by name left out has no
+        # mode to check: it may be a monitor radio, which the check above
+        # counts as an AP radio with no mode stored. The same holds for a
+        # radio the read by name gives without a mode while the plain read
+        # holds one other than "ap" (on 8.0.2 a code, which this tool does
+        # not interpret). Its refusal is returned after the specific checks
+        # below, so a known radio problem is named first.
+        unread = sorted(
+            {
+                n
+                for n in radios
+                if isinstance(stored.get(f"radio-{n}"), dict)
+                and (
+                    not isinstance(by_name.get(f"radio-{n}"), dict)
+                    or (
+                        stored[f"radio-{n}"].get("mode") not in (None, "ap")
+                        and named[n].get("mode") is None
+                    )
+                )
+            }
+        )
+
         # A radio in tunnel or bridge mode broadcasts every SSID of that mode
         # by itself. Going to manual with a list that holds the new VAP stops
         # all the others with the next install (#139). Refused for the whole
@@ -1244,11 +1266,14 @@ async def assign_vap_to_wtp_profile(
             mode = modes[n]
             if mode != "manual":
                 not_manual[n] = f"vap-all '{mode}'" if mode else "no vap-all mode stored"
-        leaving = ", ".join(f"radio-{n} ({what})" for n, what in sorted(not_manual.items()))
-        if not_manual and not switch_to_manual:
+        known_not_manual = {n: what for n, what in not_manual.items() if n not in unread}
+        refused_leaving = ", ".join(
+            f"radio-{n} ({what})" for n, what in sorted(known_not_manual.items())
+        )
+        if known_not_manual and not switch_to_manual:
             return {
                 "error": (
-                    f"{leaving} of profile '{profile}' not in manual mode. A radio in "
+                    f"{refused_leaving} of profile '{profile}' not in manual mode. A radio in "
                     "tunnel or bridge mode broadcasts every SSID of that mode by itself. "
                     f"Adding '{vap}' would switch it to manual, where only the VAPs in its "
                     "list are broadcast, so every other SSID it serves now would stop with "
@@ -1268,7 +1293,7 @@ async def assign_vap_to_wtp_profile(
         # not determine the band -- the schema offers the 6 GHz bands on
         # every index, and the maintainer retracted the opposite claim on #47
         # after checking a live 120G.
-        six_ghz = {n for n in radios if _is_six_ghz(named[n])}
+        six_ghz = {n for n in radios if n not in unread and _is_six_ghz(named[n])}
         warning: str | None = None
         if six_ghz:
             # Only reached when a targeted radio really is 6 GHz, so the
@@ -1276,6 +1301,19 @@ async def assign_vap_to_wtp_profile(
             refusal, warning = await _check_six_ghz_vap(client, device, vdom, vap, sorted(six_ghz))
             if refusal:
                 return refusal
+        if unread:
+            which = ", ".join(f"radio-{n}" for n in unread)
+            left_out = all(not isinstance(by_name.get(f"radio-{n}"), dict) for n in unread)
+            what = "missing from" if left_out else "without a mode in"
+            return {
+                "error": (
+                    f"{which} of profile '{profile}' {what} the read by name: its mode could "
+                    "not be read by name, so whether it serves SSIDs is not known. Nothing "
+                    "was changed."
+                ),
+                "error_code": "unexpected_response",
+            }
+        leaving = ", ".join(f"radio-{n} ({what})" for n, what in sorted(not_manual.items()))
         if not_manual:
             # Name what each radio will broadcast, not only what stops. A
             # switch to tunnel through FortiManager clears the radio's list
