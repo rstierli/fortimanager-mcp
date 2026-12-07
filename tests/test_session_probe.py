@@ -440,9 +440,32 @@ async def test_lost_locks_are_reported_when_the_new_login_fails(
     assert result == {
         "status": "error",
         "error_code": "adom_lock_error",
-        "message": LOCKS_LOST + " Logging in again failed: FortiManager login failed: Login fail",
+        "message": LOCKS_LOST + " Logging in again failed: Login failed - invalid credentials",
     }
     assert adom_locks.held_locks() == []
+
+
+async def test_a_failed_new_login_is_named_with_the_text_a_tool_shows_for_it(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status text FortiManager sends with a rejected login is not
+    quoted: the lost locks name the failure with the text the same failure
+    gets without a lock on record."""
+    tool_client("session", monkeypatch)
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.ended.add("session-1")
+    fmg.login = (-22, "Login fail for admin from 198.51.100.7 /pm/config/adom/x " + "y" * 400)
+
+    told = await system_tools.get_ha_status()
+    alone = await system_tools.get_ha_status()
+
+    assert alone == {
+        "status": "error",
+        "error_code": "authentication_error",
+        "message": "Login failed - invalid credentials",
+    }
+    assert told["message"].endswith(" Logging in again failed: " + alone["message"]), told
+    assert "198.51.100.7" not in told["message"]
 
 
 async def test_lost_locks_found_by_the_version_read_stop_a_script_call(
