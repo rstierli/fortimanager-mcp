@@ -1,5 +1,6 @@
 """Tests for FortiManager API client."""
 
+import logging
 from collections.abc import Awaitable, Callable
 from http.client import RemoteDisconnected
 from typing import Any
@@ -16,6 +17,7 @@ from urllib3.exceptions import (
 )
 
 from fortimanager_mcp.api.client import FortiManagerClient
+from fortimanager_mcp.utils.config import SingleLineLogFormatter
 from fortimanager_mcp.utils.errors import (
     APIError,
     ConnectionError,
@@ -1673,6 +1675,20 @@ class TestShutdownIsBounded:
         fmg.sess.close.assert_called_once()
         assert client._fmg is None
         assert not client.is_connected
+
+    async def test_token_disconnect_logs_a_line_the_log_redaction_leaves_whole(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The line names the API token and carries none, so nothing in it is masked."""
+        client = _connected_client(MagicMock(), api_token="t")
+
+        with caplog.at_level(logging.INFO, logger="fortimanager_mcp.api.client"):
+            await client.disconnect()
+
+        (record,) = caplog.records
+        assert SingleLineLogFormatter("%(message)s").format(record) == (
+            "Disconnected from FortiManager (API token, no session to log out)"
+        )
 
     async def test_session_disconnect_logs_out_on_a_capped_timeout(self) -> None:
         """Username/password has a real server session, so it still logs out,

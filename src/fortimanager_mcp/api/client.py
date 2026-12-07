@@ -433,7 +433,7 @@ class FortiManagerClient:
                 fmg.sess.close()
             self._fmg = None
             self._connected = False
-            logger.info("Disconnected from FortiManager (API token: no session to log out)")
+            logger.info("Disconnected from FortiManager (API token, no session to log out)")
             return
 
         logger.info("Disconnecting from FortiManager")

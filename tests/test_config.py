@@ -198,6 +198,58 @@ class TestLogHandlers:
         finally:
             handler.close()
 
+    def test_handlers_escape_a_backslash_so_a_literal_backslash_n_is_not_a_line_break(
+        self,
+    ) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        message = "FortiManager wrote \\n here\nand a real line break there"
+
+        try:
+            assert handler.format(self._record(message)) == (
+                r"FortiManager wrote \\n here\nand a real line break there"
+            )
+        finally:
+            handler.close()
+
+    def test_handlers_escape_bidi_controls_like_the_line_separators(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+        message = "".join(chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+
+        try:
+            assert handler.format(self._record(message)) == (
+                r"\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+            )
+        finally:
+            handler.close()
+
+    def test_a_reader_gets_the_record_back_by_reading_the_escapes(self) -> None:
+        """``\\\\`` is a backslash; any other backslash starts an escape.
+
+        The escapes are Python's string escapes, so the ``unicode_escape``
+        codec turns the line back into the record.
+        """
+        handler = self._settings()._get_log_handlers()[0]
+        message = "a\\nb\\\nc\td\x1b[0m\x7f\u2028\u202e\\x41\\"
+
+        try:
+            rendered = handler.format(self._record(message))
+
+            assert rendered == r"a\\nb\\\nc" + "\t" + r"d\x1b[0m\x7f\u2028\u202e\\x41\\"
+            assert rendered.encode("ascii").decode("unicode_escape") == message
+        finally:
+            handler.close()
+
+    def test_handlers_bound_the_record_after_escaping(self) -> None:
+        """The bound counts the escaped line; a cut can fall inside an escape."""
+        handler = self._settings()._get_log_handlers()[0]
+        marker = "... (truncated)"
+
+        try:
+            assert handler.format(self._record("\\" * 8_192)) == r"\\" * 8_192
+            assert handler.format(self._record("\\" * 8_193)) == (r"\\" * 8_184 + "\\" + marker)
+        finally:
+            handler.close()
+
     def test_server_startup_handler_escapes_controls(self) -> None:
         from fortimanager_mcp import server
 
@@ -206,6 +258,119 @@ class TestLogHandlers:
         assert rendered.endswith(r" - request\n\x1b[31mfailed")
         assert "\n" not in rendered
         assert "\x1b" not in rendered
+
+    def test_handlers_redact_secrets_in_the_record(self, tmp_path: Path) -> None:
+        log_file = tmp_path / "server.log"
+        handlers = self._settings(log_file)._get_log_handlers()
+        console_output = io.StringIO()
+        assert isinstance(handlers[0], logging.StreamHandler)
+        handlers[0].setStream(console_output)
+        message = (
+            "login failed for user=admin password=hunter2example; token: hunter2example; "
+            "session 0123456789abcdef0123456789abcdef expired"
+        )
+        expected = (
+            "login failed for user=admin password=***REDACTED***; token=***REDACTED***; "
+            "session ***REDACTED*** expired"
+        )
+
+        try:
+            for handler in handlers:
+                handler.handle(self._record(message))
+
+            assert console_output.getvalue() == expected + "\n"
+            assert log_file.read_text() == expected + "\n"
+        finally:
+            for handler in handlers:
+                handler.close()
+
+    def test_server_startup_handler_redacts_secrets(self) -> None:
+        from fortimanager_mcp import server
+
+        rendered = server.console_handler.format(
+            self._record("login failed: password=hunter2example")
+        )
+
+        assert rendered.endswith(" - login failed: password=***REDACTED***")
+        assert "hunter2example" not in rendered
+
+    def test_redaction_runs_before_escaping_so_a_value_ends_at_a_line_break(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+
+        try:
+            assert handler.format(self._record("password=hunter2example\nnext line")) == (
+                r"password=***REDACTED***\nnext line"
+            )
+        finally:
+            handler.close()
+
+    def test_handlers_redact_a_secret_in_an_exception_traceback(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+
+        try:
+            try:
+                raise RuntimeError("login failed: password=hunter2example")
+            except RuntimeError as exc:
+                record = self._record("request failed")
+                record.exc_info = (type(exc), exc, exc.__traceback__)
+
+            rendered = handler.format(record)
+
+            assert rendered.startswith(r"request failed\nTraceback (most recent call last):\n")
+            assert r'raise RuntimeError("login failed: password=***REDACTED***")' in rendered
+            assert rendered.endswith(r"\nRuntimeError: login failed: password=***REDACTED***")
+            assert "hunter2example" not in rendered
+        finally:
+            handler.close()
+
+    def test_handlers_redact_a_secret_in_a_chained_exception_mid_traceback(self) -> None:
+        handler = self._settings()._get_log_handlers()[0]
+
+        try:
+            try:
+                try:
+                    raise ConnectionError("FortiManager said password=hunter2example")
+                except ConnectionError as cause:
+                    raise RuntimeError("request failed") from cause
+            except RuntimeError as exc:
+                record = self._record("tool failed")
+                record.exc_info = (type(exc), exc, exc.__traceback__)
+
+            rendered = handler.format(record)
+
+            assert (
+                r"\nConnectionError: FortiManager said password=***REDACTED***\n\n"
+                r"The above exception was the direct cause of the following exception:\n\n"
+                r"Traceback (most recent call last):\n"
+            ) in rendered
+            assert rendered.endswith(r"\nRuntimeError: request failed")
+            assert "hunter2example" not in rendered
+        finally:
+            handler.close()
+
+    def test_handlers_bound_the_record_after_redaction(self) -> None:
+        """A record within the bound can cross it once a secret is masked."""
+        handler = self._settings()._get_log_handlers()[0]
+        marker = "... (truncated)"
+        message = "password=hunter2 " + "x" * (16_384 - 17)
+
+        try:
+            assert len(message) == 16_384
+            assert handler.format(self._record(message)) == (
+                "password=***REDACTED*** " + "x" * 16_345 + marker
+            )
+        finally:
+            handler.close()
+
+    def test_handlers_keep_the_endpoint_in_an_error_message(self) -> None:
+        """The log is the operator's: the API path scrub of tool errors is not applied."""
+        handler = self._settings()._get_log_handlers()[0]
+        message = "Failed to get /pm/config/adom/demo/obj/firewall/address: Invalid url"
+
+        try:
+            assert handler.format(self._record(message)) == message
+        finally:
+            handler.close()
 
 
 class TestSafetyDefaultsAreShippedStrict:
