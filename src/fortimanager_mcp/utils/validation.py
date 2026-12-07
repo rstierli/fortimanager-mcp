@@ -416,6 +416,8 @@ def redact_config_text_secrets(text: str) -> str:
 
 # ADOM name pattern: alphanumeric, underscore, hyphen, 1-64 chars
 ADOM_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}\Z")
+#: A FortiOS VDOM name: the ADOM characters, at most 31 (see validate_vdom_name).
+VDOM_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,31}\Z")
 
 # Device name pattern: alphanumeric, underscore, hyphen, dot, 1-64 chars
 DEVICE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]{1,64}\Z")
@@ -461,8 +463,17 @@ POLICY_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.:() -]{1,35}\Z")
 # Interface name pattern: alphanumeric, underscore, hyphen, 1-35 chars
 INTERFACE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,35}\Z")
 
-# FQDN pattern: valid domain name format
-FQDN_PATTERN = re.compile(r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\Z")
+# FQDN pattern: valid domain name format. A label other than the last may
+# hold an underscore, which DNS allows, and start with one
+# (host_1.example.com, _sip._tcp.example.com). Every label ends with a
+# letter or digit, so one of underscores and hyphens alone is refused. The
+# last label is letters only, or a punycode label (example.xn--p1ai), which
+# validate_fqdn also decodes.
+_FQDN_LABEL = r"(?:[a-zA-Z0-9]|[a-zA-Z0-9_][a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])"
+FQDN_PATTERN = re.compile(
+    rf"^(?:{_FQDN_LABEL}\.)+"
+    r"(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,57}[a-zA-Z0-9])?)\Z"
+)
 
 # IPv4 address pattern
 IPV4_PATTERN = re.compile(
@@ -585,6 +596,46 @@ def validate_device_name(device: str) -> str:
     return device
 
 
+def validate_proxy_device_name(device: str, vdom_argument: str = "vdom") -> str:
+    """Validate a device name that becomes a ``/sys/proxy/json`` target.
+
+    As validate_device_name, without the ``[vdom]`` suffix. A proxy target
+    names a device or a group only: ``name[root]`` selects no VDOM, and
+    FortiManager 8.0.2 answered it with -11 "No permission for the resource"
+    (measured by the maintainer on #142). The VDOM goes into the proxied
+    resource as ``?vdom=``, which every proxy tool sends from its ``vdom``.
+    ``vdom_argument`` names the tool argument the refusal points at.
+    """
+    if isinstance(device, str) and "[" in device:
+        raise ValidationError(
+            f"Invalid device name '{device.strip()}' for a read through the device "
+            f"proxy: name the device alone and pass the VDOM as {vdom_argument}."
+        )
+    return validate_device_name(device)
+
+
+def validate_vdom_name(vdom: str) -> str:
+    """Validate a VDOM name: 1-31 letters, digits, ``_`` or ``-``.
+
+    FortiOS caps a VDOM name at 31 characters (11 without
+    ``long-vdom-name``; FortiOS 7.6.4 CLI reference, ``config system
+    vdom``). The FortiManager schemas give no limit. The characters are the
+    ADOM name rule this module already applies to a VDOM name in the
+    install scopes and in the ``name[vdom]`` suffix. validate_object_name,
+    used for ``vdom`` elsewhere, also lets dots, colons, parentheses and
+    spaces through, and up to 79 characters (#142 review).
+    """
+    if not vdom or not vdom.strip():
+        raise ValidationError("VDOM name cannot be empty")
+    vdom = vdom.strip()
+    if not VDOM_PATTERN.fullmatch(vdom):
+        raise ValidationError(
+            f"Invalid VDOM name '{vdom}'. "
+            "Must be 1-31 characters, alphanumeric, underscore, or hyphen only."
+        )
+    return vdom
+
+
 def validate_device_dict_list(devices: Any) -> list[dict[str, Any]]:
     """Check a bulk device-ADD argument really is a list of dicts.
 
@@ -640,6 +691,13 @@ def validate_install_scope(devices: Any) -> list[dict[str, str]]:
         # A new dict with the validated (stripped) values: what was checked
         # is what is sent.
         entry = {"name": validate_device_name(device["name"])}
+        # validate_device_name takes "name[vdom]". In a scope entry the VDOM
+        # goes in "vdom": with both, one entry named two VDOMs.
+        if "[" in entry["name"]:
+            raise ValidationError(
+                f"devices[{index}] name '{entry['name']}' carries a [vdom] suffix. "
+                "Pass the device name alone and the VDOM as 'vdom'."
+            )
         if "vdom" in device:
             vdom = device["vdom"]
             if isinstance(vdom, str):
@@ -1016,6 +1074,13 @@ def validate_fqdn(fqdn: str) -> str:
 
     if not FQDN_PATTERN.fullmatch(fqdn):
         raise ValidationError(f"Invalid FQDN '{fqdn}'")
+    # The pattern checks the form of a punycode label, not that it decodes.
+    last = fqdn.rsplit(".", 1)[1]
+    if last.startswith("xn--"):
+        try:
+            last.encode("ascii").decode("idna")
+        except UnicodeError:
+            raise ValidationError(f"Invalid FQDN '{fqdn}'") from None
 
     return fqdn
 

@@ -862,6 +862,24 @@ class TestModelDeviceFlags:
         assert client.add_device.call_args.kwargs["flags"] == ["create_task"]
 
     @pytest.mark.asyncio
+    async def test_a_task_without_a_blueprint_is_named_not_reported_as_done(self) -> None:
+        client = _absent(MagicMock())
+        client.add_device = AsyncMock(return_value={"taskid": 42})
+        with patch.object(dvm_tools, "get_fmg_client", return_value=client):
+            result = await dvm_tools.add_model_device(
+                adom="demo",
+                name="branch5",
+                serial_number="FGVM020000123459",
+                flags=["create_task"],
+            )
+        assert result["status"] == "success", result
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5 as task 42, which this "
+            "call did not follow, so whether the device was created is not known yet. "
+            "Follow it with wait_for_task"
+        )
+
+    @pytest.mark.asyncio
     async def test_unknown_flag_is_refused(self) -> None:
         result, client = await _add_with(flags=["force"])
         assert result["status"] == "error"
@@ -947,6 +965,59 @@ class TestBlueprintAddRunsAsTask:
         assert result["status"] == "success", result
         assert client.add_device.call_args.kwargs["flags"] == ["create_task"]
         client.get_task.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_answer_without_a_task_id_is_not_reported_as_done(self) -> None:
+        """Only the task says whether the device was created and the
+        blueprint's steps ran. An answer that names none leaves nothing to
+        follow."""
+        client = _task_client()
+        client.add_device = AsyncMock(return_value={"device": {"name": "branch5"}})
+        result = await self._add(client)
+        client.get_task.assert_not_called()
+        assert result["status"] == "success", result
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5, but its answer named "
+            "no task to follow, so whether the device was created and the blueprint's "
+            "steps ran is not known. Check with get_device before retrying"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_task_the_caller_asked_for_is_named_not_reported_as_done(self) -> None:
+        """With the caller's own task flags the call does not follow the task,
+        so it cannot say the device was added."""
+        client = _task_client()
+        client.add_device = AsyncMock(return_value={"taskid": 77})
+        result = await self._add(client, flags=["create_task", "nonblocking"])
+        client.get_task.assert_not_called()
+        assert result["status"] == "success", result
+        assert result["task_id"] == 77
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5 as task 77, which this "
+            "call did not follow, so whether the device was created and the blueprint's "
+            "steps ran is not known yet. Follow it with wait_for_task"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_task_the_caller_asked_for_without_a_task_id_is_not_known(self) -> None:
+        client = _task_client()
+        client.add_device = AsyncMock(return_value={})
+        result = await self._add(client, flags=["create_task", "nonblocking"])
+        assert result["status"] == "success", result
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5, but its answer named "
+            "no task to follow, so whether the device was created and the blueprint's "
+            "steps ran is not known. Check with get_device before retrying"
+        )
+
+    @pytest.mark.asyncio
+    async def test_other_caller_flags_keep_the_add_inline(self) -> None:
+        """A control: log_dev alone asks for no task, so the add is done when
+        FortiManager answers it with code 0."""
+        client = _task_client()
+        client.add_device = AsyncMock(return_value={"device": {}})
+        result = await self._add(client, flags=["log_dev"])
+        assert result["message"] == "Model device branch5 added successfully"
 
 
 class TestTaskErrorsAreScrubbed:
@@ -1136,6 +1207,48 @@ class TestAddAnswerThatIsNotADict:
     """The add went through and its answer carries no dict (pyfmg hands back
     whatever the reply held as ``data``). The device exists, so the tool must
     not answer an error for it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [None, [], "OK"])
+    async def test_the_result_says_device_is_what_was_sent(self, answer: Any) -> None:
+        """The add without a blueprint is done when FortiManager answers it
+        with code 0, but the answer holds no record to echo."""
+        client = _absent(MagicMock())
+        client.add_device = AsyncMock(return_value=answer)
+        with patch.object(dvm_tools, "get_fmg_client", return_value=client):
+            result = await dvm_tools.add_model_device(
+                adom="root", name="branch1", serial_number=_SERIAL
+            )
+        assert result["status"] == "success", result
+        assert result["message"] == (
+            "Model device branch1 added successfully. FortiManager's answer to the add "
+            "held no object, so 'device' is the configuration that was sent, not "
+            "FortiManager's record."
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [None, [], "OK"])
+    async def test_a_blueprint_add_without_a_task_is_not_reported_as_done(
+        self, answer: Any
+    ) -> None:
+        """A blueprint add runs as a task, and only the task says whether the
+        device was created and the blueprint's steps ran. An answer that names
+        no task leaves nothing to follow."""
+        client = _task_client()
+        client.add_device = AsyncMock(return_value=answer)
+        result = await TestBlueprintAddRunsAsTask()._add(client)
+        assert client.add_device.call_args.kwargs["flags"] == ["create_task", "nonblocking"]
+        client.get_task.assert_not_called()
+        assert result["status"] == "success", result
+        assert "task_id" not in result
+        assert result["device"]["name"] == "branch5"
+        assert result["message"] == (
+            "FortiManager accepted the add of model device branch5, but its answer named "
+            "no task to follow, so whether the device was created and the blueprint's "
+            "steps ran is not known. Check with get_device before retrying. FortiManager's "
+            "answer to the add held no object, so 'device' is the configuration that was "
+            "sent, not FortiManager's record."
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("answer", [None, [], "OK"])
