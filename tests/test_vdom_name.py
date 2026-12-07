@@ -4,9 +4,9 @@ They checked it with ``validate_object_name``, whose pattern accepts dots,
 colons, parentheses, spaces and up to 79 characters: more than a VDOM name
 uses. ``validate_vdom_name`` applies the rule this repo already uses for a
 VDOM name in ``device_group_tools._validate_vdom_name``, the install-scope
-helpers and the ``name[vdom]`` suffix: the ADOM name pattern, 1-64 letters,
-digits, ``_`` or ``-``. That is the repo's rule; FortiOS's own limit is not
-written down anywhere in this repo.
+helpers and the ``name[vdom]`` suffix: letters, digits, ``_`` or ``-``, at
+most 31 characters, FortiOS's limit (7.6.4 CLI reference, ``config system
+vdom``).
 """
 
 from types import ModuleType
@@ -23,7 +23,7 @@ GATEWAY = {"name": "HUB1-VPN2", "type": 0, "interface": ["port2"], "network-id":
 HUB_GATEWAYS = [{"name": "VPN2", "type": 1, "interface": ["port2"], "network-id": 2}]
 
 #: Accepted by validate_object_name, refused as a VDOM name.
-LOOSER = ["vd.1", "lab 2", "a:b", "x(1)", "v" * 65]
+LOOSER = ["vd.1", "lab 2", "a:b", "x(1)", "v" * 32]
 
 #: (module, tool, arguments, the argument that takes the VDOM).
 VDOM_ARGUMENTS = [
@@ -109,7 +109,7 @@ class TestValidateVdomName:
             ("root", "root"),
             (" customer_A-1 ", "customer_A-1"),
             ("root\n", "root"),
-            ("v" * 64, "v" * 64),
+            ("v" * 31, "v" * 31),
         ],
     )
     def test_accepted(self, vdom: str, checked: str) -> None:

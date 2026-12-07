@@ -416,6 +416,8 @@ def redact_config_text_secrets(text: str) -> str:
 
 # ADOM name pattern: alphanumeric, underscore, hyphen, 1-64 chars
 ADOM_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}\Z")
+#: A FortiOS VDOM name: the ADOM characters, at most 31 (see validate_vdom_name).
+VDOM_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,31}\Z")
 
 # Device name pattern: alphanumeric, underscore, hyphen, dot, 1-64 chars
 DEVICE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]{1,64}\Z")
@@ -604,22 +606,23 @@ def validate_proxy_device_name(device: str, vdom_argument: str = "vdom") -> str:
 
 
 def validate_vdom_name(vdom: str) -> str:
-    """Validate a VDOM name: 1-64 letters, digits, ``_`` or ``-``.
+    """Validate a VDOM name: 1-31 letters, digits, ``_`` or ``-``.
 
-    The rule this module already applies to a VDOM name in the install
-    scopes and in the ``name[vdom]`` suffix, and device_group_tools in its
-    own check: the ADOM name pattern. It is this repo's rule; FortiOS's own
-    limit is not written down here. validate_object_name, used for ``vdom``
-    elsewhere, also lets dots, colons, parentheses and spaces through, and
-    up to 79 characters (#142 review).
+    FortiOS caps a VDOM name at 31 characters (11 without
+    ``long-vdom-name``; FortiOS 7.6.4 CLI reference, ``config system
+    vdom``). The FortiManager schemas give no limit. The characters are the
+    ADOM name rule this module already applies to a VDOM name in the
+    install scopes and in the ``name[vdom]`` suffix. validate_object_name,
+    used for ``vdom`` elsewhere, also lets dots, colons, parentheses and
+    spaces through, and up to 79 characters (#142 review).
     """
     if not vdom or not vdom.strip():
         raise ValidationError("VDOM name cannot be empty")
     vdom = vdom.strip()
-    if not ADOM_PATTERN.fullmatch(vdom):
+    if not VDOM_PATTERN.fullmatch(vdom):
         raise ValidationError(
             f"Invalid VDOM name '{vdom}'. "
-            "Must be 1-64 characters, alphanumeric, underscore, or hyphen only."
+            "Must be 1-31 characters, alphanumeric, underscore, or hyphen only."
         )
     return vdom
 
