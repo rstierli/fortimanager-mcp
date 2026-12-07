@@ -552,8 +552,7 @@ def _log_background_release(
     if exc is None:
         logger.info(f"Released staged preview task {task_id} in ADOM '{adom}'")
         return
-    # Logged only: no caller is told of lost ADOM locks here.
-    reason = client_safe_error(exc, to_caller=False)[0] if isinstance(exc, Exception) else repr(exc)
+    reason = client_safe_error(exc)[0] if isinstance(exc, Exception) else repr(exc)
     logger.error(release_warning_text(adom, task_id, devices, reason))
 
 
@@ -577,10 +576,7 @@ async def release_staged_preview(
         )
         raise
     except Exception as e:
-        # The warning is dropped when the preview failed with an error other
-        # than PreviewFailed, so lost ADOM locks in it do not count as told.
-        reason = client_safe_error(e, to_caller=False)[0]
-        warning = release_warning_text(adom, task_id, devices, reason)
+        warning = release_warning_text(adom, task_id, devices, client_safe_error(e)[0])
         logger.error(f"{warning} ({e})")
         return warning
     return None

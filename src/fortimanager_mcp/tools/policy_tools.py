@@ -13,11 +13,7 @@ from typing import Any
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
 from fortimanager_mcp.utils.config import get_settings
-from fortimanager_mcp.utils.errors import (
-    ADOMLockError,
-    ResourceNotFoundError,
-    client_safe_error,
-)
+from fortimanager_mcp.utils.errors import ResourceNotFoundError, client_safe_error
 from fortimanager_mcp.utils.install_gate import task_state
 from fortimanager_mcp.utils.install_preview import (
     DEFAULT_PREVIEW_TIMEOUT,
@@ -384,27 +380,6 @@ async def clone_package(
                     data={"scope member": scope},
                 )
                 restored.append(policyid)
-            except ADOMLockError as e:
-                # The ADOM lock is gone: a later restore would go out without it.
-                logger.error(f"Failed to restore install-on targets of policy {policyid}: {e}")
-                msg, code = client_safe_error(e)
-                failure: dict[str, Any] = {
-                    "status": "error",
-                    "error_code": code,
-                    "package": new_name,
-                    "task_id": task_id,
-                    "installation_targets_copied": copy_installation_targets,
-                    "policy_targets_restored": restored,
-                    "message": (
-                        f"{msg} Clone task {task_id} had finished; check with get_package "
-                        f"whether '{new_name}' is still there. Stopped at policy {policyid}: "
-                        f"install-on targets restored for {len(restored)} of {len(targets)} "
-                        "policies, no restore was sent after it."
-                    ),
-                }
-                if warnings:
-                    failure["warnings"] = warnings
-                return failure
             except Exception as e:
                 msg, _ = client_safe_error(e)
                 warnings.append(f"policy {policyid}: install-on targets not restored ({msg})")
@@ -1300,21 +1275,6 @@ async def delete_firewall_policies_bulk(
         try:
             await client.delete_firewall_policy(adom, package, policyid)
             deleted.append(policyid)
-        except ADOMLockError as e:
-            # The ADOM lock is gone: a later delete would go out without it.
-            logger.error(f"Failed to delete policy {policyid}: {e}")
-            msg, code = client_safe_error(e)
-            return {
-                "status": "error",
-                "error_code": code,
-                "deleted_count": len(deleted),
-                "deleted": deleted,
-                "failed": failed,
-                "message": (
-                    f"{msg} Stopped at policy {policyid}: deleted {len(deleted)} of "
-                    f"{len(policyids)} policies, no delete was sent after it."
-                ),
-            }
         except Exception as e:
             logger.error(f"Failed to delete policy {policyid}: {e}")
             msg, code = client_safe_error(e)

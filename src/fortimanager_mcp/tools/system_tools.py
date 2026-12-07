@@ -12,7 +12,7 @@ from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.server import get_fmg_client, mcp
 from fortimanager_mcp.utils.adom_locks import record_lock, record_unlock
 from fortimanager_mcp.utils.config import get_default_adom, get_settings
-from fortimanager_mcp.utils.errors import ADOMLockError, client_safe_error
+from fortimanager_mcp.utils.errors import client_safe_error
 from fortimanager_mcp.utils.install_gate import (
     PREVIEW_VALIDITY_TTL,
     TERMINAL_TASK_STATES,
@@ -688,10 +688,6 @@ async def _check_install_preview(
         )
     try:
         task = await client.get_task(preview_task)
-    except ADOMLockError:
-        # ADOM locks lost with the session: the caller must hear of them, and
-        # this refusal ends the call with no request after it to tell them.
-        raise
     except Exception as e:
         logger.warning(f"Could not verify preview task {preview_task}: {e}")
         return ("preview_required", f"preview task {preview_task} could not be verified")

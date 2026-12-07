@@ -8,7 +8,6 @@ import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +23,8 @@ from fortimanager_mcp.utils.errors import (
     AuthenticationError,
     ConnectionError,
     FortiManagerMCPError,
-    LostADOMLocksError,
     ResourceNotFoundError,
     ValidationError,
-    client_safe_error,
     parse_fmg_error,
 )
 from fortimanager_mcp.utils.errors import (
@@ -125,44 +122,14 @@ def _is_bare_envelope(result: Any) -> bool:
     return isinstance(result, dict) and "status" in result and set(result) <= {"status", "url"}
 
 
-@dataclass
-class _LostLocks:
-    """ADOM locks that ended with a session, kept until a caller is told.
-
-    ``generation`` is the reconnect generation of the session that ended.
-    ``confirmed`` is whether FortiManager said so: it answered the check of
-    the session with -11, or it answered the logout. ``outcome`` says what
-    came of the new login, once it is known.
-    """
-
-    adoms: list[str]
-    generation: int
-    confirmed: bool
-    outcome: str = "Lock the ADOM again before changing it."
-    told: bool = False
-
-    def mark_told(self) -> None:
-        self.told = True
-
-    def error(self, *, sent: bool) -> LostADOMLocksError:
-        """The error for a request; ``sent`` if it went out on the ended session."""
-        names = ", ".join(f"'{adom}'" for adom in self.adoms)
-        if self.confirmed:
-            ended = (
-                "The FortiManager session ended, and the ADOM locks held through it ended "
-                f"with it: {names}. Changes in these ADOMs that were not committed are gone."
-            )
-        else:
-            ended = (
-                "The FortiManager session is counted as ended, and the ADOM locks held "
-                f"through it left the held-locks list: {names}. FortiManager did not confirm "
-                "that the session ended, so it may keep the session and these locks until "
-                "the session times out; until then lock_adom may answer that another "
-                "administrator holds the lock. Changes in these ADOMs that were not "
-                "committed cannot be committed from a new session."
-            )
-        request = "This request was not sent again." if sent else "This request was not sent."
-        return LostADOMLocksError(f"{ended} {request} {self.outcome}", delivered=self.mark_told)
+def _locks_lost(adoms: list[str]) -> str:
+    """What the caller is told when an ended session held ADOM locks."""
+    names = ", ".join(f"'{adom}'" for adom in adoms)
+    return (
+        "The FortiManager session ended, and the ADOM locks held through it ended "
+        f"with it: {names}. Changes in these ADOMs that were not committed are gone. "
+        "This request was not sent again."
+    )
 
 
 class FortiManagerClient:
@@ -283,9 +250,6 @@ class FortiManagerClient:
         # a waiter detect that a peer already reconnected while it blocked.
         self._reconnect_lock = asyncio.Lock()
         self._reconnect_generation = 0
-        # The ADOM locks that last ended with a session (_relogin_if_ended).
-        # Until a caller has been told of them, every request is refused.
-        self._lost_locks: _LostLocks | None = None
         # Failed ensure_connected() attempts. Lets callers that queued behind a
         # failed connect share its error instead of each waiting out another
         # full timeout.
@@ -972,9 +936,6 @@ class FortiManagerClient:
         if self._shutdown_deadline is not None:
             # One attempt, no connect, reconnect or retry: shutdown waits for it.
             return await factory()
-        # Nothing goes out while ADOM locks lost with a session are untold,
-        # not even a connect (_relogin_if_ended).
-        self._refuse_if_locks_lost(sent_on=None)
         sleeper = sleep or asyncio.sleep
         if self.connect_on_demand:
             # Outside the retry loop: one connect attempt per call, not one per retry.
@@ -982,18 +943,13 @@ class FortiManagerClient:
         retries_left = self.max_retries
         reconnect_left = 1
         attempt = 0
-        sent_on: int | None = None
         # Failed connects before this call's first attempt; one after it is
         # shared with this call (see the reconnect below).
         failures = self._failed_connects
         while True:
-            # Also before a retry: another call may have lost the locks since,
-            # maybe with the session this request went out on.
-            self._refuse_if_locks_lost(sent_on=sent_on)
             # The session the request goes out on. A -11 from a session that
             # a concurrent call has replaced since is retried unprobed.
             generation = self._reconnect_generation
-            sent_on = generation
             try:
                 result = await factory()
             except Exception as exc:
@@ -1104,25 +1060,15 @@ class FortiManagerClient:
         logged out, a new session logged in, and True returned for one retry.
 
         ``generation`` is the reconnect generation the denied request went out
-        under. Concurrent calls on an ended session share one probe and one
-        login: a call that finds a newer generation retries on the new session
-        unprobed. Concurrent denials on a live session each send their own
-        probe.
+        under. Concurrent calls share one probe and one login: a call that
+        finds a newer generation retries on the new session unprobed.
 
         An ADOM lock belongs to the session (measured on 8.0.2), so the locks
         recorded as held ended with it. They leave the held-locks list, and
-        LostADOMLocksError names them in place of the retry, which may have
-        needed a lock. It does so also when the new login fails. From the
-        moment the session is found ended, before the logout, every request
-        is refused with it until client_safe_error has rendered it for a tool
-        result; a call cancelled after that render leaves nobody told. A
-        request whose earlier attempt was made on that session is refused
-        even after that: its caller has not been told. A call that is between
-        two of its requests when another call's result names the locks, such
-        as one waiting for a task, goes on with the new session.
+        ADOMLockError names them in place of the retry, which may have needed
+        a lock. It does so also when the new login fails.
         """
         async with self._reconnect_lock:
-            self._refuse_if_locks_lost(sent_on=generation)
             if self._reconnect_generation != generation:
                 return True
             failed = self._failed_relogin
@@ -1132,22 +1078,13 @@ class FortiManagerClient:
                 # reach FortiManager's default lockout threshold.
                 raise failed[1]
             old = self._fmg if self._connected else None
-            answer = await self._session_answers(old) if old is not None else None
-            if answer:
+            if old is not None and await self._session_answers(old):
                 return False
             # Cleared before the logout: a call that arrives from here on finds
             # no handle and waits for this login, so nothing is sent on a
             # session that is being ended.
             self._connected = False
             self._fmg = None
-            # Before the first await: a cancel from here on leaves the locks
-            # off the list and the next request refused.
-            adoms = held_locks()
-            for adom in adoms:
-                record_unlock(adom)
-            lost = _LostLocks(adoms, generation, confirmed=answer is False) if adoms else None
-            if lost is not None:
-                self._lost_locks = lost
             if old is not None:
                 logger.warning(
                     "FortiManager session ended (-11 or no answer to GET /sys/status); "
@@ -1156,8 +1093,10 @@ class FortiManagerClient:
                 # The client can use nothing of an ended session any more: every
                 # request on it answers -11. One that only did not answer the
                 # probe is not left behind beside the new one.
-                if await self._logout(old) and lost is not None:
-                    lost.confirmed = True
+                await self._logout(old)
+            lost = held_locks()
+            for adom in lost:
+                record_unlock(adom)
             try:
                 await self.connect()
             except Exception as e:
@@ -1166,56 +1105,34 @@ class FortiManagerClient:
                 self._failed_relogin = (generation, e)
                 self._last_connect_error = e
                 self._failed_connects += 1
-                if lost is not None:
-                    # The text a tool shows for this failure, not FortiManager's.
-                    lost.outcome = f"Logging in again failed: {client_safe_error(e)[0]}"
-                    raise lost.error(sent=True) from e
+                if lost:
+                    raise ADOMLockError(f"{_locks_lost(lost)} Logging in again failed: {e}") from e
                 raise
             self._reconnect_generation += 1
-            if lost is not None:
-                lost.outcome = "A new session is logged in. Lock the ADOM again before changing it."
-                raise lost.error(sent=True)
+            if lost:
+                raise ADOMLockError(
+                    f"{_locks_lost(lost)} A new session is logged in. "
+                    "Lock the ADOM again before changing it."
+                )
             return True
 
-    def _refuse_if_locks_lost(self, *, sent_on: int | None) -> None:
-        """Raise the lost ADOM locks until a caller has been told of them.
-
-        ``sent_on`` is the reconnect generation an earlier attempt of this
-        request was made under, if any. A request whose attempt was made on
-        the session that lost the locks is refused even after another caller
-        was told: its own caller has not been. That attempt may not have left
-        the client: a "Not connected" attempt after a failed or cancelled new
-        login counts too, so without connect_on_demand such a call is told
-        again, as "not sent again".
-        """
-        lost = self._lost_locks
-        if lost is not None and (not lost.told or lost.generation == sent_on):
-            lost.told = False
-            raise lost.error(sent=sent_on is not None)
-
-    async def _session_answers(self, fmg: FortiManager) -> bool | None:
+    async def _session_answers(self, fmg: FortiManager) -> bool:
         """Whether the session of ``fmg`` answers ``GET /sys/status``.
 
         An ended session answers -11 to every request, so any other answer
-        comes from a live one, also one pyfmg cannot read: True. A -11: False.
-        No answer, or a reply that is not FortiManager's JSON-RPC answer:
-        None, which the caller counts as ended as well, though FortiManager
-        has not said so. Sent with _run_fmg_call, not get(): a -11 on the
-        probe must not start another probe or a reconnect.
+        comes from a live one, also one pyfmg cannot read. No answer, or a
+        reply that is not FortiManager's JSON-RPC answer, counts as ended.
+        Sent with _run_fmg_call, not get(): a -11 on the probe must not start
+        another probe or a reconnect.
         """
         try:
             code, _ = await self._run_fmg_call(fmg.get, "/sys/status")
         except Exception as e:
-            return None if self._is_unreachable_error(e) else True
-        if code == self._NOT_JSON_CODE:
-            return None
-        return code != -11
+            return not self._is_unreachable_error(e)
+        return code not in (-11, self._NOT_JSON_CODE)
 
-    async def _logout(self, fmg: FortiManager) -> bool:
-        """End the session of ``fmg`` on FortiManager. Never raises.
-
-        Returns whether FortiManager answered the logout.
-        """
+    async def _logout(self, fmg: FortiManager) -> None:
+        """End the session of ``fmg`` on FortiManager. Never raises."""
 
         def bounded_logout() -> Any:
             # pyfmg hands its own timeout to requests, so this bounds the
@@ -1228,11 +1145,9 @@ class FortiManagerClient:
             return fmg.logout()
 
         try:
-            reply = await self._run_fmg_call(bounded_logout)
+            await self._run_fmg_call(bounded_logout)
         except Exception as e:
             logger.warning(f"Logout failed: {e}")
-            return False
-        return isinstance(reply, tuple) and reply[0] != self._NOT_JSON_CODE
 
     def _handle_response(self, code: int, response: Any, operation: str = "operation") -> Any:
         """Handle pyfmg response and raise appropriate exceptions."""
