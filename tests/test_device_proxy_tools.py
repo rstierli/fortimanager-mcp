@@ -694,7 +694,11 @@ class TestCertificatesAndFortiExtender:
 
     @pytest.mark.parametrize("field", ["modem1.imsi", "sim1.iccid", "esn_imei", "phone_number"])
     def test_subscriber_fields_are_refused_as_selectors(self, field: str) -> None:
-        assert device_proxy_tools._is_secret_field(field)
+        assert device_proxy_tools._is_secret_field(field, subscriber=True)
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_params(
+                {"filter": f"{field}=@5"}, None, "/api/v2/monitor/extender-controller/extender"
+            )
 
     @pytest.mark.parametrize("field", ["lessons", "domain", "signal_rsrp", "snail", "ha-mode"])
     def test_ordinary_fields_are_not_subscriber_fields(self, field: str) -> None:
@@ -722,14 +726,19 @@ class TestCertificatesAndFortiExtender:
                     _client(_envelope(reply)), "/api/v2/monitor/extender-controller/extender"
                 )
             )["results"][0]
-            assert not device_proxy_tools._is_secret_field("sim1.iccid")
-            assert device_proxy_tools._is_secret_field("cdma_profile.NAI")
+            assert not device_proxy_tools._is_secret_field("sim1.iccid", subscriber=True)
+            assert device_proxy_tools._is_secret_field("cdma_profile.NAI", subscriber=True)
         m = entry["modem1"]
         assert m["imsi"] == "530000000000001"
         assert m["esn_imei"] == "350000000000001"
         assert m["sim1"]["iccid"] == "8964000000000000001"
         assert m["sim1"]["phone_number"] == "6420000000"
-        for value in (m["cdma_profile"]["NAI"], m["cdma_profile"]["aaa_spi"], m["apn"], m["cell_id"]):
+        for value in (
+            m["cdma_profile"]["NAI"],
+            m["cdma_profile"]["aaa_spi"],
+            m["apn"],
+            m["cell_id"],
+        ):
             assert value == MASK_VALUE
 
 
@@ -744,6 +753,20 @@ class TestUtmMonitor:
     )
     def test_utm_reads_are_allowed(self, path: str) -> None:
         assert device_proxy_tools._validate_path(path) == path
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v2/monitor/utm/rating-lookup",
+            "/api/v2/monitor/utm/app-lookup",
+            "/api/v2/monitor/utm",
+            "/api/v2/monitor/utm/antivirus/stats/x",
+        ],
+    )
+    def test_other_utm_paths_are_refused(self, path: str) -> None:
+        """rating-lookup has the device query FortiGuard: only the three reads pass."""
+        with pytest.raises(device_proxy_tools.ValidationError):
+            device_proxy_tools._validate_path(path)
 
     def test_utm_lookup_parameters_are_not_forwarded(self) -> None:
         for name in ("url", "hosts", "id"):
@@ -820,8 +843,32 @@ class TestBuiltInLteModem:
 
     @pytest.mark.parametrize("field", ["profile.apn", "cell_id", "lte_physical_cellid", "msisdn"])
     def test_new_fields_are_refused_as_selectors(self, field: str) -> None:
-        assert device_proxy_tools._is_secret_field(field)
+        assert device_proxy_tools._is_secret_field(field, subscriber=True)
 
     @pytest.mark.parametrize("field", ["cellular", "happen", "snapshot", "cells"])
     def test_ordinary_fields_are_not_matched(self, field: str) -> None:
         assert not device_proxy_tools._SUBSCRIBER_KEY.search(field)
+
+
+class TestSubscriberNamesElsewhere:
+    """The subscriber names are ordinary configuration outside the modem reads:
+    ``esn`` on an IPsec phase1 is Extended Sequence Number, ``nai-*`` belongs to
+    Hotspot 2.0, ``imsi``/``apn``/``msisdn`` to GTP profiles."""
+
+    @pytest.mark.asyncio
+    async def test_they_pass_on_a_config_path(self) -> None:
+        reply = [{"name": "to-hub", "esn": "require", "nai-realm": "example", "apn": "a"}]
+        entry = (
+            await _query(_client(_envelope(reply)), "/api/v2/cmdb/vpn.ipsec/phase1-interface")
+        )["results"][0]
+        assert entry == {"name": "to-hub", "esn": "require", "nai-realm": "example", "apn": "a"}
+
+    def test_they_are_not_refused_as_selectors_there(self) -> None:
+        query = device_proxy_tools._validate_params(
+            {"filter": "esn==require"}, None, "/api/v2/cmdb/vpn.ipsec/phase1-interface"
+        )
+        assert query == {"filter": "esn==require"}
+
+    @pytest.mark.parametrize("field", ["imei2", "sim2_iccid", "msisdn1"])
+    def test_a_numbered_identifier_is_masked_on_a_modem_read(self, field: str) -> None:
+        assert device_proxy_tools._is_secret_field(field, subscriber=True)

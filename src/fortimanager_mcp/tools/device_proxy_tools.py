@@ -114,11 +114,6 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
     "monitor/wifi/ap_status",
     "monitor/wifi/interfering_ap",
     "monitor/wifi/rogue_ap",
-    # UTM counters and lists (FortiOS 7.4.13: antivirus/stats, application-categories,
-    # blacklisted-certificates/statistics answer; counts and category names only).
-    # The lookups below it (app-lookup, rating-lookup) need parameters that
-    # _ALLOWED_PARAMS doesn't forward, so they answer with an error.
-    "monitor/utm",
     "monitor/user/device",
     "monitor/user/firewall",
     "monitor/user/banned",
@@ -168,12 +163,26 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
 #: ``monitor/system/lte-modem/status`` is the built-in LTE modem (FortiGate
 #: and FortiWiFi 40F-3G4G): signal (RSRP, RSRQ, RSSI, SNR), SIM slot and
 #: status, carrier, connection state.
+#: The UTM reads are the three counters and lists FortiOS 7.4.13 answered
+#: (counts and category names only). Not a prefix: ``monitor/utm`` also
+#: holds ``rating-lookup``, which has the device query FortiGuard.
 _EXACT_PATHS: frozenset[str] = frozenset(
     {
         "monitor/extender-controller/extender",
         "monitor/system/available-certificates",
         "monitor/system/lte-modem/status",
+        "monitor/utm/antivirus/stats",
+        "monitor/utm/application-categories",
+        "monitor/utm/blacklisted-certificates/statistics",
     }
+)
+
+#: The modem reads. Only their replies carry subscriber identifiers, and
+#: only there are those names masked: elsewhere the same names are ordinary
+#: configuration (``esn`` on an IPsec phase1 is Extended Sequence Number,
+#: ``nai-*`` belongs to Hotspot 2.0, ``imsi``/``apn`` to GTP profiles).
+_MODEM_PATHS = frozenset(
+    {"monitor/extender-controller/extender", "monitor/system/lte-modem/status"}
 )
 
 #: Segments that name a file export or a dump. None of the allowed prefixes
@@ -213,12 +222,13 @@ _SECRET_KEY = re.compile(r"passw|passphrase|secret|psk|private[-_]?key|api[-_]?k
 #: profile's NAI and SPIs; the built-in modem's ``imei``, ``msisdn``,
 #: ``active_sim.iccid``, its ``profile.apn`` and the serving ``cell_id``).
 #: Not secrets, but personal, SIM and location data: masked by name like a
-#: secret, and refused as a selector. Whole-word match, so a field such as
-#: ``lessons`` or ``cellular`` is untouched.
+#: secret, and refused as a selector, on the modem paths only
+#: (_MODEM_PATHS). Whole-word match, so a field such as ``lessons`` or
+#: ``cellular`` is untouched.
 #: The SIM and handset identifiers (_SUBSCRIBER_ID_KEY) follow
 #: FMG_MASK_SUBSCRIBER_IDS; the rest (_SUBSCRIBER_KEY) are always masked.
 _SUBSCRIBER_ID_KEY = re.compile(
-    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number)(?:$|[-_.])",
+    r"(?:^|[-_.])(?:imsi|iccid|imei|esn|meid|msisdn|phone[-_]?number)\d*(?:$|[-_.])",
     re.I,
 )
 _SUBSCRIBER_KEY = re.compile(
@@ -229,6 +239,11 @@ _SUBSCRIBER_KEY = re.compile(
 
 def _mask_subscriber_ids() -> bool:
     return bool(get_settings().FMG_MASK_SUBSCRIBER_IDS)
+
+
+def _is_modem_path(path: str) -> bool:
+    return _relative(path) in _MODEM_PATHS if path.startswith("/api/v2/") else False
+
 
 #: Path segments that name an SNMP community table. The community string
 #: is the entry's ``name`` (``config system snmp community`` / ``edit 1`` /
@@ -272,13 +287,17 @@ _KEY_FIELD = re.compile(r"\s*([A-Za-z0-9_.-]+)\s*", re.ASCII)
 _MAX_DEPTH = 32
 
 
-def _is_secret_key(key: str) -> bool:
-    """True for a field name that holds, or may hold, a secret."""
-    return (
-        key.replace("_", "-").lower() in CONFIG_TEXT_SECRET_DIRECTIVES
-        or bool(_SECRET_KEY.search(key))
-        or bool(_SUBSCRIBER_KEY.search(key))
-        or (bool(_SUBSCRIBER_ID_KEY.search(key)) and _mask_subscriber_ids())
+def _is_secret_key(key: str, subscriber: bool = False) -> bool:
+    """True for a field name that holds, or may hold, a secret.
+
+    ``subscriber`` marks a modem reply, where subscriber identifiers count too.
+    """
+    if key.replace("_", "-").lower() in CONFIG_TEXT_SECRET_DIRECTIVES or _SECRET_KEY.search(key):
+        return True
+    if not subscriber:
+        return False
+    return bool(_SUBSCRIBER_KEY.search(key)) or (
+        bool(_SUBSCRIBER_ID_KEY.search(key)) and _mask_subscriber_ids()
     )
 
 
@@ -308,10 +327,11 @@ def _redact_community(entry: Any, depth: int) -> Any:
     return redacted
 
 
-def _redact(value: Any, depth: int = 0, community: bool = False) -> Any:
+def _redact(value: Any, depth: int = 0, community: bool = False, subscriber: bool = False) -> Any:
     """Copy a device response with its secrets masked.
 
-    ``community`` marks a value whose entries are SNMP communities.
+    ``community`` marks a value whose entries are SNMP communities,
+    ``subscriber`` a modem reply (see _MODEM_PATHS).
     """
     if depth > _MAX_DEPTH:
         return MASK_VALUE
@@ -320,15 +340,15 @@ def _redact(value: Any, depth: int = 0, community: bool = False) -> Any:
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         for key, item in value.items():
-            if isinstance(key, str) and _is_secret_key(key):
+            if isinstance(key, str) and _is_secret_key(key, subscriber):
                 out[key] = MASK_VALUE
             elif isinstance(key, str) and key.lower() in _COMMUNITY_KEYS:
                 out[key] = _redact(item, depth + 1, community=True)
             else:
-                out[key] = _redact(item, depth + 1)
+                out[key] = _redact(item, depth + 1, subscriber=subscriber)
         return out
     if isinstance(value, list):
-        return [_redact(item, depth + 1) for item in value]
+        return [_redact(item, depth + 1, subscriber=subscriber) for item in value]
     if isinstance(value, str):
         if value.startswith("ENC ") or "PRIVATE KEY" in value:
             return MASK_VALUE
@@ -384,7 +404,7 @@ def _masking_enabled() -> bool:
     return bool(get_settings().MASKING_ENABLED)
 
 
-def _is_secret_field(field: str) -> bool:
+def _is_secret_field(field: str, subscriber: bool = False) -> bool:
     """A selector field naming a secret, whole or as any dotted/slashed part.
 
     A community child table counts too: ``snmp-community.name=@x`` on a
@@ -393,8 +413,8 @@ def _is_secret_field(field: str) -> bool:
     """
     parts = [part for part in re.split(r"[./]", field) if part]
     return (
-        _is_secret_key(field)
-        or any(_is_secret_key(part) for part in parts)
+        _is_secret_key(field, subscriber)
+        or any(_is_secret_key(part, subscriber) for part in parts)
         or any(part.lower().replace("_", "-") in _COMMUNITY_SEGMENTS for part in parts)
     )
 
@@ -446,7 +466,7 @@ def _check_selector(name: str, value: Any, path: str) -> None:
             "select the rows from the masked result"
         )
     for field in _selector_fields(name, str(value)):
-        if _is_secret_field(field):
+        if _is_secret_field(field, _is_modem_path(path)):
             raise ValidationError(
                 f"parameter {name!r} names the secret field {field!r}; selecting on a "
                 "redacted field is refused"
@@ -493,11 +513,17 @@ async def query_device_api(
     switch-controller managed-switch/status and detected-device, wifi clients
     and APs,
     user device/firewall; cmdb firewall, router, system interface/zone/sdwan/
-    ha/global/dns/snmp, vpn.ipsec, switch-controller, wireless-controller,
-    user group and the security profiles. Anything else, and every file
+    ha/global/dns/snmp, vpn.ipsec, vpn.certificate, switch-controller,
+    wireless-controller, user group and the security profiles. Exactly, with
+    nothing below them: system available-certificates (certificate expiry),
+    extender-controller extender (FortiExtender, FortiOS 7.4 spelling),
+    system lte-modem/status, and utm antivirus/stats, application-categories
+    and blacklisted-certificates/statistics. Anything else, and every file
     export or dump, is refused with the full list. Secrets are redacted by
-    field name and value, SNMP community strings included, and ``params``
-    accepts the listed query parameters only.
+    field name and value, SNMP community strings included; on the two modem
+    reads the subscriber identifiers too (IMSI, ICCID, IMEI, MSISDN, phone
+    number unless FMG_MASK_SUBSCRIBER_IDS is off; NAI, SPIs, APN and cell ID
+    always). ``params`` accepts the listed query parameters only.
 
     Args:
         path: API path without query string, e.g.
@@ -582,12 +608,13 @@ async def query_device_api(
         return error
 
     community = _is_community_table(path)
+    subscriber = _is_modem_path(path)
     if not isinstance(response, dict):
         return {
             "adom": adom,
             "device": device,
             "path": path,
-            "results": _redact(response, community=community),
+            "results": _redact(response, community=community, subscriber=subscriber),
         }
     if response.get("status") == "error":
         return {
@@ -602,5 +629,5 @@ async def query_device_api(
         "http_status": response.get("http_status"),
         "version": response.get("version"),
         "build": response.get("build"),
-        "results": _redact(response.get("results"), community=community),
+        "results": _redact(response.get("results"), community=community, subscriber=subscriber),
     }
