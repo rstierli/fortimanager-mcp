@@ -351,11 +351,19 @@ class FortiManagerClient:
             if self.api_token:
                 vcode, vresp = await self._run_fmg_call(self._fmg.get, "/sys/status")
                 if vcode != 0:
-                    detail = _status_text(
-                        vresp.get("status", {}).get("message", "verification failed")
-                        if isinstance(vresp, dict)
-                        else vresp
-                    )
+                    if isinstance(vresp, Response):
+                        # pyfmg's code for a body that is not JSON, with the
+                        # HTTP response in place of a result (_NOT_JSON_CODE).
+                        detail = (
+                            "the reply was not FortiManager's JSON-RPC answer "
+                            f"(HTTP {vresp.status_code}, its body is not JSON)"
+                        )
+                    else:
+                        detail = _status_text(
+                            vresp.get("status", {}).get("message", "verification failed")
+                            if isinstance(vresp, dict)
+                            else vresp
+                        )
                     if vcode == -11:
                         # FortiManager answered and refused: the token, or
                         # what its administrator may do over JSON-RPC.

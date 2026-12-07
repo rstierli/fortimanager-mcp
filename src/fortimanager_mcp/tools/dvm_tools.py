@@ -9,6 +9,7 @@ import asyncio
 import logging
 import math
 import re
+from decimal import Decimal
 from typing import Annotated, Any
 
 from pydantic import BeforeValidator
@@ -98,8 +99,12 @@ def _validate_meta_variables(meta_variables: Any) -> dict[str, str]:
     """Validate per-device meta-variable values for a model device.
 
     FMG stores every value as a string, so numbers are coerced (a float
-    without a fraction as the integer, 2.0 as "2"); NaN, an infinity and
-    anything else (a list, a dict, None) is refused rather than stringified.
+    without a fraction as the integer, 2.0 as "2"). A number is judged as
+    JSON parsing left it, so a value whose digits matter (7.10, a long
+    decimal) must be sent as a string. NaN, an infinity, a float written
+    with an exponent (0.00001), a whole number the float does not hold
+    exactly (1e23), and anything else (a list, a dict, None) is refused
+    rather than stringified.
 
     A value is pasted verbatim into every CLI template that references it
     as ``$(name)`` and is installed with the next install_device_settings,
@@ -127,6 +132,21 @@ def _validate_meta_variables(meta_variables: Any) -> dict[str, str]:
         if isinstance(value, float):
             if not math.isfinite(value):
                 raise ValidationError(f"Meta-variable {key!r} must be a finite number")
+            # The number is judged as JSON parsing left it, and the text
+            # below is what is stored. A whole number is stored as the
+            # integer, unless the float does not hold the number its repr
+            # names (1e23 is 99999999999999991611392 as an integer). Any
+            # other float is stored as Python writes it, which is refused
+            # only with an exponent (0.00001 is "1e-05").
+            not_as_sent = (
+                int(value) != Decimal(repr(value)) if value.is_integer() else "e" in repr(value)
+            )
+            if not_as_sent:
+                raise ValidationError(
+                    f"Meta-variable {key!r} is a number that would not be stored as sent "
+                    "(its text has an exponent, or it is a whole number the float does not "
+                    "hold exactly); pass the value as a string"
+                )
             if value.is_integer():
                 # A JSON client may write the integer 2 as 2.0; "2.0" would be
                 # stored, and would not match a stored "2".
@@ -1000,7 +1020,9 @@ async def add_model_device(
             name is checked the same way.
         meta_variables: Per-device meta-variable values, e.g.
             {"hostname": "b1", "branch_id": "1", "port3": "192.0.2.1/24"}.
-            Values are strings or numbers, at most 255 characters, with no
+            Values are strings or numbers; a number is read as JSON parsing
+            leaves it, so send a value whose digits matter (7.10) as a
+            string. At most 255 characters, with no
             newlines or other control characters and none of ``"``, ``\\``,
             ``#``, ``{{``, ``{%``, ``{#`` or ``$(`` (templates paste them into
             CLI as is). Password-type values are masked in the result
@@ -1200,11 +1222,12 @@ async def add_model_device(
         # live on 8.0). So a blueprint add runs as a task unless the caller
         # chose flags.
         as_task = flags is None and (inline_blueprint is not None or bool(device_blueprint))
+        sent_flags = ["create_task", "nonblocking"] if as_task else flags or None
         add_attempted = True
         result = await client.add_device(
             adom=adom,
             device=device_config,
-            flags=["create_task", "nonblocking"] if as_task else flags or None,
+            flags=sent_flags,
             groups=[{"name": g, "vdom": "root"} for g in group_names] or None,
         )
 
@@ -1248,10 +1271,32 @@ async def add_model_device(
             # unknown.
             secret = await _secret_variable_names(client, adom)
             echoed["meta variables"] = _mask_meta_echo(echoed["meta variables"], secret)
+        # An add sent as a task is done when its task is. This call follows
+        # the task it chose itself (above), not one the caller asked for.
+        sent_as_task = not {"create_task", "nonblocking"}.isdisjoint(sent_flags or [])
+        steps = " and the blueprint's steps ran" if "device blueprint" in device_config else ""
+        message = f"Model device {name} added successfully"
+        if sent_as_task and not task_id:
+            message = (
+                f"FortiManager accepted the add of model device {name}, but its answer "
+                f"named no task to follow, so whether the device was created{steps} is "
+                "not known. Check with get_device before retrying"
+            )
+        elif sent_as_task and not as_task:
+            message = (
+                f"FortiManager accepted the add of model device {name} as task {task_id}, "
+                f"which this call did not follow, so whether the device was created{steps} "
+                "is not known yet. Follow it with wait_for_task"
+            )
+        if not isinstance(result, dict):
+            message += (
+                ". FortiManager's answer to the add held no object, so 'device' is the "
+                "configuration that was sent, not FortiManager's record."
+            )
         return {
             "status": "success",
             "device": echoed,
-            "message": f"Model device {name} added successfully",
+            "message": message,
             **({"task_id": task_id} if task_id else {}),
             **({"unverified_references": unverified} if unverified else {}),
         }
@@ -1520,7 +1565,9 @@ async def check_device_variables(
         adom: ADOM name
         device: Device name (e.g. "branch1")
         expected: Variable name -> expected value, e.g. the CSV row
-            {"branch_id": "1", "hostname": "branch1"}
+            {"branch_id": "1", "hostname": "branch1"}. A number is read as
+            JSON parsing leaves it: send a value whose digits matter as a
+            string.
 
     Returns:
         dict: status, ok (all match), match / mismatch[{name, expected,
