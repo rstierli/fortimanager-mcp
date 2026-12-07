@@ -51,8 +51,13 @@ class SingleLineLogFormatter(logging.Formatter):
     """
 
     def format(self, record: logging.LogRecord) -> str:
-        """Escape controls and truncate the fully rendered record."""
-        rendered = super().format(record).translate(_LOG_CONTROL_ESCAPES)
+        """Redact secrets, escape controls and truncate the fully rendered record."""
+        # Imported here: responses imports validation, which imports this module.
+        from fortimanager_mcp.utils.responses import redact_log_record
+
+        # Redacted before escaping: once a line break is written as \n, a
+        # masked value would run on into the next line of the record.
+        rendered = redact_log_record(super().format(record)).translate(_LOG_CONTROL_ESCAPES)
         if len(rendered) > _MAX_LOG_RECORD_LENGTH:
             prefix_length = _MAX_LOG_RECORD_LENGTH - len(_LOG_TRUNCATION_MARKER)
             return rendered[:prefix_length] + _LOG_TRUNCATION_MARKER

@@ -174,6 +174,38 @@ def redact(text: str) -> str:
     return redacted
 
 
+# The log formatter's redactor: the FortiAnalyzer MCP's ``redact()``
+# (``utils/responses.py``) as it stands there, so both servers mask a log
+# record the same way. Its hexadecimal rule is ``_HEX_TOKEN_PATTERN`` above.
+#
+# Secret-ish keys to scrub from free text as `key=value` / `key: value`. Drawn
+# from SENSITIVE_FIELDS but excluding the most generic words ("key", "auth",
+# "pass") so ordinary text is not mangled; the long-token rule below still masks
+# real session ids/tokens.
+_LOG_REDACT_KEYS = sorted(SENSITIVE_FIELDS - {"key", "auth", "pass"}, key=len, reverse=True)
+# Matches bare (adm_pass=x, adm_pass: x) and quoted-key JSON/dict forms
+# ("adm_pass": "x", 'adm_pass': 'x'): the optional closing quote after the key
+# is what lets the separator match on JSON-style payloads.
+_LOG_KV_PATTERN = re.compile(
+    r"(?i)\b("
+    + "|".join(re.escape(k) for k in _LOG_REDACT_KEYS)
+    + r")\b[\"']?\s*[=:]\s*[\"']?([^\s\"'&,;]+)"
+)
+
+
+def redact_log_record(text: str) -> str:
+    """Mask secrets in a rendered log record before it is written.
+
+    Scrubs ``key=value`` / ``key: value`` pairs whose key looks sensitive and long
+    hexadecimal token-like runs. Ordinary text is left intact.
+    """
+    if not text:
+        return text
+    redacted = _LOG_KV_PATTERN.sub(lambda m: f"{m.group(1)}={MASK_VALUE}", text)
+    redacted = _HEX_TOKEN_PATTERN.sub(MASK_VALUE, redacted)
+    return redacted
+
+
 def error_response(
     *,
     error: str,
