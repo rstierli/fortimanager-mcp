@@ -466,6 +466,27 @@ async def test_lost_locks_found_by_the_version_read_stop_a_script_call(
     assert adom_locks.held_locks() == []
 
 
+async def test_only_lost_locks_stop_the_version_read(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FortiManager's own lock error, -20055 for a lock another administrator
+    holds, is not a lost lock: the version read falls back to the 7.0
+    endpoint on it, as on any other error it answers."""
+    client = tool_client("session", monkeypatch)
+    monkeypatch.setattr(script_tools, "get_fmg_client", lambda: client)
+    await client.connect()
+    fmg.answers["/sys/status"] = (-20055, "Workspace is locked by another administrator", None)
+    mark = len(fmg.sent)
+
+    result = await script_tools.list_scripts(adom="root")
+
+    assert result == {"adom": "root", "count": 0, "total": 0, "scripts": []}
+    assert methods_and_urls(fmg.sent[mark:]) == [
+        ("get", "/sys/status"),
+        ("get", "/dvmdb/adom/root/script"),
+    ]
+
+
 @NO_ANSWER
 async def test_a_probe_without_an_answer_keeps_a_live_sessions_lock(
     fmg: Sessions,

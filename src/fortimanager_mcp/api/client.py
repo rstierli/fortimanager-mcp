@@ -19,10 +19,10 @@ from urllib3.exceptions import ConnectTimeoutError, MaxRetryError
 from fortimanager_mcp.utils.adom_locks import held_locks, record_unlock
 from fortimanager_mcp.utils.config import Settings
 from fortimanager_mcp.utils.errors import (
-    ADOMLockError,
     AuthenticationError,
     ConnectionError,
     FortiManagerMCPError,
+    LostADOMLocksError,
     ResourceNotFoundError,
     ValidationError,
     parse_fmg_error,
@@ -557,7 +557,7 @@ class FortiManagerClient:
             # And ADOM locks lost with an ended session: the caller must hear
             # of them (_relogin_if_ended).
             if isinstance(
-                e, ConnectionError | AuthenticationError | ADOMLockError
+                e, ConnectionError | AuthenticationError | LostADOMLocksError
             ) or self._is_transient_error(e, verb="get"):
                 raise
             # Do NOT cache the fallback: it says nothing about the version.
@@ -1044,8 +1044,8 @@ class FortiManagerClient:
 
         An ADOM lock belongs to the session (measured on 8.0.2), so the locks
         recorded as held ended with it. They leave the held-locks list, and
-        ADOMLockError names them in place of the retry, which may have needed
-        a lock. It does so also when the new login fails.
+        LostADOMLocksError names them in place of the retry, which may have
+        needed a lock. It does so also when the new login fails.
         """
         async with self._reconnect_lock:
             if self._reconnect_generation != generation:
@@ -1073,11 +1073,13 @@ class FortiManagerClient:
                 await self.connect()
             except Exception as e:
                 if lost:
-                    raise ADOMLockError(f"{_locks_lost(lost)} Logging in again failed: {e}") from e
+                    raise LostADOMLocksError(
+                        f"{_locks_lost(lost)} Logging in again failed: {e}"
+                    ) from e
                 raise
             self._reconnect_generation += 1
             if lost:
-                raise ADOMLockError(
+                raise LostADOMLocksError(
                     f"{_locks_lost(lost)} A new session is logged in. "
                     "Lock the ADOM again before changing it."
                 )
