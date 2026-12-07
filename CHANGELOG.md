@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **HTTP:** `MCP_MAX_REQUEST_BYTES` defaults to 4 MiB (4194304) instead of 10 MiB. The MCP SDK refuses any body over 4 MiB with 413 by itself, so the 10 MiB default never applied; the default now names the limit that does. A deployment that set the variable keeps its value. The README has a troubleshooting entry for the 403 `Invalid Origin header` a browser client gets without `MCP_ALLOWED_ORIGINS`.
+
 ### Fixed
 
 - **Policy lookup:** `policy_lookup` takes an optional `vdom`, sent as `vdom=` in the proxied query like the five live readers. Its docstring offered `device="name[vdom]"` to pick a VDOM, but a proxy target names a device only: FortiManager 8.0.2 answers that form with `-11`. A device name with a `[vdom]` suffix is now refused before anything is sent. `sourceip` is documented as needed: FortiOS 7.6.7 answers a lookup without it with HTTP 424 on every interface type (measured on a FortiGate-120G), and the error now names the field that was left out (#139).
