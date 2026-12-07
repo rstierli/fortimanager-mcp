@@ -206,7 +206,7 @@ DEFAULT_ADOM=root
 # MCP_STATELESS_HTTP=true
 
 # HTTP request bounds (optional - bounded by default)
-# MCP_MAX_REQUEST_BYTES=10485760     # Max request body; oversize gets 413. The MCP SDK refuses
+# MCP_MAX_REQUEST_BYTES=4194304      # Max request body; oversize gets 413. The MCP SDK refuses
 #                                    # any body over 4 MiB itself, so above 4 MiB this has no
 #                                    # effect, and 0 turns off only this server's check.
 # MCP_MAX_CONCURRENT_REQUESTS=64     # Max in-flight requests; excess gets 503. 0 disables.
@@ -1093,6 +1093,23 @@ MCP_ALLOWED_HOSTS=["10.1.5.62:8000"]
 MCP_ALLOWED_HOSTS=["10.1.5.62:*"]
 # For a reverse-proxy hostname:
 MCP_ALLOWED_HOSTS=["mcp.example.com"]
+```
+
+**`Invalid Origin header` (HTTP/Docker mode, browser clients)**
+
+Symptom — server logs show:
+
+```
+mcp.server.transport_security - WARNING - Invalid Origin header: https://app.example.com
+INFO:     ... "POST /mcp HTTP/1.1" 403 Forbidden
+```
+
+Cause: a browser-based client sends an `Origin` header, and only loopback origins (`http://localhost:*`, `http://127.0.0.1:*`) are accepted by default. A client that sends no `Origin` (Claude Desktop, CLI clients) is not affected.
+
+Fix: add the client's origin, scheme included, to `MCP_ALLOWED_ORIGINS`:
+
+```bash
+MCP_ALLOWED_ORIGINS=["https://app.example.com"]
 ```
 
 **`PermissionError: pyvenv.cfg` (macOS stdio mode)**
