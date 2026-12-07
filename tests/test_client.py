@@ -1339,13 +1339,20 @@ class TestMoveResilience:
         mock_fmg_instance: MagicMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A stale-session (-11) response on move triggers one reconnect and a retry."""
-        reconnects: list[str] = []
+        """A stale-session (-11) response on move triggers one reconnect and a retry.
+        The session's probe answers -11 too: it has ended."""
+        logins: list[str] = []
 
-        async def fake_force_reconnect(self_: FortiManagerClient) -> None:
-            reconnects.append("reconnect")
+        async def fake_connect(self_: FortiManagerClient) -> None:
+            logins.append("login")
+            self_._fmg = mock_fmg_instance
+            self_._connected = True
 
-        monkeypatch.setattr(FortiManagerClient, "_force_reconnect", fake_force_reconnect)
+        monkeypatch.setattr(FortiManagerClient, "connect", fake_connect)
+        mock_fmg_instance.get.return_value = (
+            -11,
+            {"status": {"message": "No permission for the resource"}},
+        )
 
         mock_fmg_instance.move.side_effect = [
             (-11, {"status": {"message": "No permission for the resource"}}),
@@ -1359,7 +1366,7 @@ class TestMoveResilience:
         )
 
         assert result == {"status": {"message": "OK"}}
-        assert reconnects == ["reconnect"]
+        assert logins == ["login"]
         assert mock_fmg_instance.move.call_count == 2
 
     @pytest.mark.asyncio
@@ -2163,19 +2170,23 @@ class TestVerbAwareRetry:
         mock_fmg_instance: MagicMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """-11 is rejected before FMG acts, so the reconnect-once path stays."""
-        reconnects: list[str] = []
+        """-11 is rejected before FMG acts, so the reconnect-once path stays.
+        The session's probe answers -11 too: it has ended."""
+        logins: list[str] = []
 
-        async def fake_force_reconnect(self_: FortiManagerClient) -> None:
-            reconnects.append("reconnect")
+        async def fake_connect(self_: FortiManagerClient) -> None:
+            logins.append("login")
+            self_._fmg = mock_fmg_instance
+            self_._connected = True
 
-        monkeypatch.setattr(FortiManagerClient, "_force_reconnect", fake_force_reconnect)
+        monkeypatch.setattr(FortiManagerClient, "connect", fake_connect)
+        mock_fmg_instance.get.return_value = (-11, {"status": {"message": "No permission"}})
         mock_fmg_instance.execute.side_effect = [
             (-11, {"status": {"message": "No permission"}}),
             (0, {"task": 9}),
         ]
         assert await mock_client.execute("/securityconsole/install/package") == {"task": 9}
-        assert reconnects == ["reconnect"]
+        assert logins == ["login"]
 
     @pytest.mark.asyncio
     async def test_read_only_exec_keeps_full_retry(
