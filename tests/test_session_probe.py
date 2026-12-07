@@ -216,22 +216,62 @@ async def test_the_logout_of_the_ended_session_has_a_short_timeout(
 
 
 #: A probe FortiManager does not answer: the connection fails, or something
-#: in front of it answers with a page that is not JSON.
+#: in front of it answers with a page that is not JSON. The caller gets what
+#: a tool answers when a request of its own gets no answer.
 NO_ANSWER = pytest.mark.parametrize(
-    "answer", [None, (502, b"<html><body>502 Bad Gateway</body></html>")], ids=["none", "page"]
+    ("answer", "told"),
+    [
+        (
+            None,
+            {
+                "status": "error",
+                "error_code": "internal_error",
+                "message": "Connection error: <class 'requests.exceptions.ConnectionError'> "
+                "no answer",
+            },
+        ),
+        (
+            (502, b"<html><body>502 Bad Gateway</body></html>"),
+            {
+                "status": "error",
+                "error_code": "api_error",
+                "message": "The reply was not FortiManager's JSON-RPC answer "
+                "(HTTP 502, its body is not JSON)",
+            },
+        ),
+    ],
+    ids=["none", "page"],
 )
 
 
 @NO_ANSWER
-async def test_a_probe_without_an_answer_is_an_ended_session(
-    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, answer: tuple[int, bytes] | None
+async def test_a_probe_without_an_answer_keeps_the_session(
+    fmg: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: tuple[int, bytes] | None,
+    told: dict[str, str],
 ) -> None:
+    """An ended session answers the probe with -11. No answer says only that
+    FortiManager cannot be reached now: the session is not logged out, no
+    login follows, and the caller gets the error of the probe. The next call
+    that FortiManager answers finds the session ended and logs in again."""
     client = tool_client("session", monkeypatch)
     await client.connect()
     fmg.ended.add("session-1")
     fmg.instead[("session-1", "/sys/status")] = answer
     mark = len(fmg.sent)
 
+    result = await system_tools.get_ha_status()
+
+    assert result == told
+    assert fmg.sent[mark:] == [
+        ("get", "/sys/ha/status", "session-1"),
+        ("get", "/sys/status", "session-1"),
+    ]
+    assert client.is_connected is True
+
+    del fmg.instead[("session-1", "/sys/status")]
+    mark = len(fmg.sent)
     result = await system_tools.get_ha_status()
 
     assert result["status"] == "success", result
@@ -426,26 +466,41 @@ async def test_lost_locks_found_by_the_version_read_stop_a_script_call(
     assert adom_locks.held_locks() == []
 
 
-async def test_a_probe_without_an_answer_drops_a_live_sessions_lock(
-    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+@NO_ANSWER
+async def test_a_probe_without_an_answer_keeps_a_live_sessions_lock(
+    fmg: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: tuple[int, bytes] | None,
+    told: dict[str, str],
 ) -> None:
-    """Pinned as it is, an open question for the maintainer: no answer to the
-    probe counts as an ended session, also when the session was alive and
-    the -11 a denial. Here the logout reaches FortiManager and ends the live
-    session with its lock; the caller is told the lock is lost."""
-    tool_client("session", monkeypatch)
+    """The session is alive and the -11 a denial, but the probe gets no
+    answer. A logout that reached FortiManager would end the live session
+    with its lock, so there is none: the session and the lock on record are
+    kept, and the next call goes out on the same session."""
+    client = tool_client("session", monkeypatch)
     assert (await system_tools.lock_adom("lab"))["status"] == "success"
     fmg.answers["/sys/ha/status"] = DENIED
-    fmg.instead[("session-1", "/sys/status")] = None
+    fmg.instead[("session-1", "/sys/status")] = answer
     mark = len(fmg.sent)
 
     result = await system_tools.get_ha_status()
 
-    assert result["error_code"] == "adom_lock_error", result
-    assert "'lab'" in result["message"]
-    assert adom_locks.held_locks() == []
-    assert fmg.sent[mark:] == ENDED_AND_RETRIED[:-1]
-    assert "session-1" in fmg.ended
+    assert result == told
+    assert adom_locks.held_locks() == ["lab"]
+    assert fmg.sent[mark:] == [
+        ("get", "/sys/ha/status", "session-1"),
+        ("get", "/sys/status", "session-1"),
+    ]
+    assert "session-1" not in fmg.ended
+    assert client.is_connected is True
+
+    del fmg.answers["/sys/ha/status"]
+    mark = len(fmg.sent)
+    result = await system_tools.get_ha_status()
+
+    assert result["status"] == "success", result
+    assert fmg.sent[mark:] == [("get", "/sys/ha/status", "session-1")]
+    assert adom_locks.held_locks() == ["lab"]
 
 
 async def test_a_denial_from_the_ended_session_is_retried_on_a_newer_one(

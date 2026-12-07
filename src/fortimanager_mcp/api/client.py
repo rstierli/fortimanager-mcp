@@ -1029,12 +1029,18 @@ class FortiManagerClient:
         ``GET /sys/status``; an ended one answers -11 to everything (both
         measured on 8.0.2). So the same session is asked. If it answers, the
         -11 was a denial: False, with no logout and no login, and an ADOM lock
-        the session holds stays held. If it answers -11 or not at all, it is
-        logged out, a new session logged in, and True returned for one retry.
+        the session holds stays held. If it answers -11, it is logged out, a
+        new session logged in, and True returned for one retry. If it does
+        not answer, FortiManager cannot be reached now: the session and the
+        locks on record are kept and the error of the probe is raised. A
+        logout would then either not arrive or end a live session with its
+        locks.
 
         ``generation`` is the reconnect generation the denied request went out
-        under. Concurrent calls share one probe and one login: a call that
-        finds a newer generation retries on the new session unprobed.
+        under. Concurrent calls on an ended session share one probe and one
+        login: a call that finds a newer generation retries on the new session
+        unprobed. Concurrent denials on a live session each send their own
+        probe, and so does each call whose probe is not answered.
 
         An ADOM lock belongs to the session (measured on 8.0.2), so the locks
         recorded as held ended with it. They leave the held-locks list, and
@@ -1054,12 +1060,11 @@ class FortiManagerClient:
             self._fmg = None
             if old is not None:
                 logger.warning(
-                    "FortiManager session ended (-11 or no answer to GET /sys/status); "
+                    "FortiManager session ended (-11 to GET /sys/status); "
                     "logging it out and logging in again"
                 )
                 # The client can use nothing of an ended session any more: every
-                # request on it answers -11. One that only did not answer the
-                # probe is not left behind beside the new one.
+                # request on it answers -11.
                 await self._logout(old)
             lost = held_locks()
             for adom in lost:
@@ -1082,16 +1087,22 @@ class FortiManagerClient:
         """Whether the session of ``fmg`` answers ``GET /sys/status``.
 
         An ended session answers -11 to every request, so any other answer
-        comes from a live one, also one pyfmg cannot read. No answer, or a
-        reply that is not FortiManager's JSON-RPC answer, counts as ended.
-        Sent with _run_fmg_call, not get(): a -11 on the probe must not start
-        another probe or a reconnect.
+        comes from a live one, also one pyfmg cannot read: True. A -11:
+        False. No answer, or a reply that is not FortiManager's JSON-RPC
+        answer, says nothing about the session: its error is raised, as for
+        any request. Sent with _run_fmg_call, not get(): a -11 on the probe
+        must not start another probe or a reconnect.
         """
         try:
-            code, _ = await self._run_fmg_call(fmg.get, "/sys/status")
+            code, response = await self._run_fmg_call(fmg.get, "/sys/status")
         except Exception as e:
-            return not self._is_unreachable_error(e)
-        return code not in (-11, self._NOT_JSON_CODE)
+            if self._is_unreachable_error(e):
+                raise
+            return True
+        if code == self._NOT_JSON_CODE:
+            # Raises, with the text any request gets for such a reply.
+            self._handle_response(code, response, "GET /sys/status")
+        return code != -11
 
     async def _logout(self, fmg: FortiManager) -> None:
         """End the session of ``fmg`` on FortiManager. Never raises."""
