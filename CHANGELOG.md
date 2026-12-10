@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Device API reads:** `query_device_api` allows `cmdb/vpn.certificate` (local, CA and remote certificate tables; `private-key` and the passwords are masked by name, a PEM key by value), `monitor/system/available-certificates` (each certificate parsed: `valid_from`/`valid_to`, `status` valid or expired, issuer, `is_ca`), `monitor/extender-controller/extender` (FortiExtender status, modem and signal), `monitor/system/lte-modem/status` (the built-in LTE modem of the FortiGate and FortiWiFi 40F-3G4G: RSRP, RSRQ, RSSI, SNR, SIM status, carrier, connection state) and the UTM reads `monitor/utm/antivirus/stats`, `application-categories` and `blacklisted-certificates/statistics`. The certificate, FortiExtender, modem and UTM paths are allowed exactly, with nothing below them; `monitor/utm/rating-lookup`, which has the device query FortiGuard, stays refused. Measured read-only on FortiOS 7.4.13 through FortiManager 7.6.8 by the contributor, and on FortiOS 7.6.7 through FortiManager 8.0.2 for the certificate and UTM reads; the FortiExtender and LTE modem reads rest on the contributor's measurement.
+
 ### Changed
 
 - **HTTP:** `MCP_MAX_REQUEST_BYTES` defaults to 4 MiB (4194304) instead of 10 MiB. The MCP SDK refuses any body over 4 MiB with 413 by itself, so the 10 MiB default never applied; the default now names the limit that does. A deployment that set the variable keeps its value. The README has a troubleshooting entry for the 403 `Invalid Origin header` a browser client gets without `MCP_ALLOWED_ORIGINS`.
@@ -39,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **IPsec diagnosis:** the interface reads, on the spoke and on the hub, did not ask for VLAN interfaces, so a VLAN underlay had no live link or address and its lost link read as `tunnel_down`. Both send `include_vlan=true` now, as `get_device_interfaces` does (#139).
 - **VDOM names:** the `vdom` of the live readers, `policy_lookup` and `diagnose_ipsec_tunnel` (and its `hub_vdom`) was checked as an object name, which lets dots, colons, parentheses, spaces and up to 79 characters through. It is checked as a VDOM name now: 1 to 31 letters, digits, `_` or `-`. The length is FortiOS's limit (31, or 11 without `long-vdom-name`, per the FortiOS 7.6.4 CLI reference); the characters are the rule the install scopes and the `name[vdom]` suffix already apply. **Behaviour change:** a `vdom` with one of those characters, or longer than 31, is a `validation_error` on these tools. The other `vdom` arguments are unchanged (#139).
 - **Logging:** a line break or another control character in FortiManager's status text or in an exception message was written to the log as it came, so one record could render as several lines, the later ones shaped like records of their own, and a record had no length bound. The console and file handlers now show the C0 and C1 control characters except the tab, and U+2028 and U+2029, as visible escapes, and cut the rendered record at 16,384 characters. **Behaviour change:** a traceback is written on one line with its line breaks shown as `\n`, and a longer record ends with `... (truncated)`. Not covered: a handler installed by an embedding application or a dependency keeps its own formatter.
+
+### Security
+
+- **Subscriber identifiers:** modem replies carry IMSI, IMEI (`esn_imei`), ICCID, MSISDN and phone numbers, the CDMA profile's NAI and SPIs, the APN and the serving cell ID. They are masked by field name like secrets and refused as row selectors on the two modem reads, so a `filter` can't test them. Only there: elsewhere the same names are ordinary configuration (`esn` on an IPsec phase1, Hotspot 2.0 `nai-*`, GTP `imsi`/`apn`) and stay readable. A FortiExtender reply returned IMSI, IMEI and ICCID in clear before this. `FMG_MASK_SUBSCRIBER_IDS=false` lets the SIM and handset identifiers (IMSI, ICCID, IMEI/ESN/MEID, MSISDN, phone number) through for an operator that identifies its circuits by them; the NAI, SPIs, APN and cell ID stay masked.
 
 ## [1.13.2] - 2026-11-10
 
