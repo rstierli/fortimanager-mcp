@@ -162,14 +162,14 @@ class Settings(BaseSettings):
 
     # MCP HTTP Request Bounds
     MCP_MAX_REQUEST_BYTES: int = Field(
-        default=10 * 1024 * 1024,
+        default=4 * 1024 * 1024,
         ge=0,
         description="Maximum accepted HTTP request body, in bytes. The Streamable HTTP "
         "transport buffers the whole body before decoding it, so an unbounded body is an "
-        "unbounded allocation. Oversize requests get 413. The MCP SDK also refuses any body "
-        "over 4 MiB with 413 by itself (mcp 2.0 to 2.3), so a value above 4 MiB has no effect, "
-        "the default included. Set 0 to turn off this server's own check; the SDK's limit "
-        "stays.",
+        "unbounded allocation. Oversize requests get 413. The default, 4 MiB, is the limit "
+        "the MCP SDK applies to any body by itself (mcp 2.0 to 2.3), so a value above it has "
+        "no effect; set a lower value to refuse smaller bodies. Set 0 to turn off this "
+        "server's own check; the SDK's limit stays.",
     )
 
     MCP_MAX_CONCURRENT_REQUESTS: int = Field(
