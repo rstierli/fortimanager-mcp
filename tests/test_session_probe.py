@@ -267,8 +267,10 @@ async def test_a_probe_without_an_answer_keeps_the_session(
 ) -> None:
     """An ended session answers the probe with -11. No answer says only that
     FortiManager cannot be reached now: the session is not logged out, no
-    login follows, and the caller gets the error of the probe. The next call
-    that FortiManager answers finds the session ended and logs in again."""
+    login follows, and the caller gets the error of the probe. The probe is a
+    request, so is_reachable (what /health reports) turns False on it. The
+    next call that FortiManager answers finds the session ended and logs in
+    again."""
     client = tool_client("session", monkeypatch)
     await client.connect()
     fmg.ended.add("session-1")
@@ -283,6 +285,7 @@ async def test_a_probe_without_an_answer_keeps_the_session(
         ("get", "/sys/status", "session-1"),
     ]
     assert client.is_connected is True
+    assert client.is_reachable is False
 
     del fmg.instead[("session-1", "/sys/status")]
     mark = len(fmg.sent)
@@ -290,6 +293,7 @@ async def test_a_probe_without_an_answer_keeps_the_session(
 
     assert result["status"] == "success", result
     assert fmg.sent[mark:] == ENDED_AND_RETRIED
+    assert client.is_reachable is True
 
 
 @pytest.mark.parametrize("ended", [False, True], ids=["live", "ended"])
@@ -551,6 +555,7 @@ async def test_a_probe_without_an_answer_keeps_a_live_sessions_lock(
     ]
     assert "session-1" not in fmg.ended
     assert client.is_connected is True
+    assert client.is_reachable is False
 
     del fmg.answers["/sys/ha/status"]
     mark = len(fmg.sent)
@@ -559,6 +564,7 @@ async def test_a_probe_without_an_answer_keeps_a_live_sessions_lock(
     assert result["status"] == "success", result
     assert fmg.sent[mark:] == [("get", "/sys/ha/status", "session-1")]
     assert adom_locks.held_locks() == ["lab"]
+    assert client.is_reachable is True
 
 
 async def test_a_denial_from_the_ended_session_is_retried_on_a_newer_one(

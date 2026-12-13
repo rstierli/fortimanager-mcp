@@ -1094,16 +1094,19 @@ class FortiManagerClient:
         comes from a live one, also one pyfmg cannot read: True. A -11:
         False. No answer, or a reply that is not FortiManager's JSON-RPC
         answer, says nothing about the session: its error is raised, as for
-        any request. Sent with _run_fmg_call, not get(): a -11 on the probe
+        any request, and is_reachable turns False as on any request that
+        fails so. Sent with _run_fmg_call, not get(): a -11 on the probe
         must not start another probe or a reconnect.
         """
         try:
             code, response = await self._run_fmg_call(fmg.get, "/sys/status")
         except Exception as e:
             if self._is_unreachable_error(e):
+                self._unreachable = True
                 raise
             return True
         if code == self._NOT_JSON_CODE:
+            self._unreachable = True
             # Raises, with the text any request gets for such a reply.
             self._handle_response(code, response, "GET /sys/status")
         return code != -11
