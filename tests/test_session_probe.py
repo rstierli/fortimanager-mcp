@@ -444,6 +444,28 @@ async def test_locks_of_an_ended_session_are_reported_lost_and_not_retried(
     assert fmg.sent[mark:] == [("get", "/sys/ha/status", "session-2")]
 
 
+async def test_lost_locks_stop_only_the_call_that_finds_the_session_ended(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call finds the session ended and is told of the lost locks. The
+    other calls in flight on that session are sent again on the new one,
+    which holds no lock."""
+    tool_client("session", monkeypatch)
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.ended.add("session-1")
+    mark = len(fmg.sent)
+
+    results = await asyncio.gather(*(system_tools.get_ha_status() for _ in range(3)))
+
+    assert sorted(r["status"] for r in results) == ["error", "success", "success"], results
+    assert [r["error_code"] for r in results if r["status"] == "error"] == ["adom_lock_error"]
+    sent = fmg.sent[mark:]
+    assert sent.count(("get", "/sys/ha/status", "session-1")) == 3
+    assert sent.count(("get", "/sys/ha/status", "session-2")) == 2
+    assert methods_and_urls(sent).count(("exec", "sys/login/user")) == 1
+    assert adom_locks.held_locks() == []
+
+
 async def test_lost_locks_are_reported_when_the_new_login_fails(
     fmg: Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
