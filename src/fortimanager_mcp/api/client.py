@@ -186,6 +186,11 @@ class FortiManagerClient:
     # Seconds the session logout on disconnect may take. A server stop waits
     # for it, so it is capped well below FORTIMANAGER_TIMEOUT (default 30).
     _LOGOUT_TIMEOUT = 3
+    # Seconds the check of a session after a -11 may take (_session_answers).
+    # The checks go out one at a time, so with FortiManager down each denied
+    # call waits for its own. An unanswered check keeps the session, so a
+    # short one costs no ADOM lock.
+    _PROBE_TIMEOUT = 10
     # Seconds a stopping server spends on FortiManager in all: the unlocks of
     # still-held ADOM locks and the logout share it (prepare_shutdown), so
     # the stop is bounded however many ADOMs are locked. Below
@@ -1096,10 +1101,23 @@ class FortiManagerClient:
         answer, says nothing about the session: its error is raised, as for
         any request, and is_reachable turns False as on any request that
         fails so. Sent with _run_fmg_call, not get(): a -11 on the probe
-        must not start another probe or a reconnect.
+        must not start another probe or a reconnect. It waits at most
+        _PROBE_TIMEOUT seconds.
         """
+
+        def bounded_probe() -> Any:
+            # Set inside the request lock, as in _logout, so a call queued on
+            # this handle ahead of the probe runs with the timeout it had.
+            # Taken back here too: this handle lives on.
+            configured = fmg.timeout
+            fmg.timeout = min(self.timeout, self._PROBE_TIMEOUT)
+            try:
+                return fmg.get("/sys/status")
+            finally:
+                fmg.timeout = configured
+
         try:
-            code, response = await self._run_fmg_call(fmg.get, "/sys/status")
+            code, response = await self._run_fmg_call(bounded_probe)
         except Exception as e:
             if self._is_unreachable_error(e):
                 self._unreachable = True

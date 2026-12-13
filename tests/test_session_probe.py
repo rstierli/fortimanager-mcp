@@ -20,7 +20,7 @@ import requests
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.tools import script_tools, system_tools
 from fortimanager_mcp.utils import adom_locks
-from tests.appliance_wire import Wire, _response, new_client
+from tests.appliance_wire import AUTH, HOST, Wire, _response, new_client
 
 DENIED = (-11, "No permission for the resource", None)
 #: What a tool answers for a -11 with the server's text for it.
@@ -218,6 +218,33 @@ async def test_the_logout_of_the_ended_session_has_a_short_timeout(
     assert fmg.timeouts[-1] == 30
 
 
+@pytest.mark.parametrize(("configured", "probe"), [(30, 10), (5, 5)])
+async def test_the_probe_has_a_short_timeout_of_its_own(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, configured: int, probe: int
+) -> None:
+    """Probes go out one at a time, so with FortiManager down every denied
+    call would wait a full timeout for its own. The probe waits at most 10 s,
+    or the configured timeout where that is shorter, and the request after it
+    runs on the configured one again."""
+    client = FortiManagerClient(
+        host=HOST, connect_on_demand=True, timeout=configured, **AUTH["session"]
+    )
+    monkeypatch.setattr(system_tools, "get_fmg_client", lambda: client)
+    await client.connect()
+    fmg.answers["/sys/ha/status"] = DENIED
+    mark = len(fmg.sent)
+
+    await system_tools.get_ha_status()
+    await system_tools.get_ha_status()
+
+    assert list(zip(methods_and_urls(fmg.sent[mark:]), fmg.timeouts[mark:], strict=True)) == [
+        (("get", "/sys/ha/status"), configured),
+        (("get", "/sys/status"), probe),
+        (("get", "/sys/ha/status"), configured),
+        (("get", "/sys/status"), probe),
+    ]
+
+
 #: A probe FortiManager does not answer: the connection fails, the read times
 #: out (pyfmg raises that as a plain FMGBaseException, with the timeout as its
 #: context), or something in front of it answers with a page that is not
@@ -342,8 +369,9 @@ async def test_a_call_queued_behind_the_probe_keeps_its_timeout(
     fmg: Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A call that took the ended session's handle while the probe was on its
-    way goes out before the logout, with the configured timeout: the short
-    one is set inside the request lock, for the logout alone."""
+    way goes out after the probe and before the logout, with the configured
+    timeout: each short one is set inside the request lock, for the probe or
+    the logout alone, and the probe's is taken back there."""
     client = tool_client("session", monkeypatch)
     await client.connect()
     fmg.ended.add("session-1")
@@ -362,7 +390,7 @@ async def test_a_call_queued_behind_the_probe_keeps_its_timeout(
     assert [r["status"] for r in results] == ["success", "success"], results
     assert list(zip(fmg.sent[mark:], fmg.timeouts[mark:], strict=True)) == [
         (("get", "/sys/ha/status", "session-1"), 30),
-        (("get", "/sys/status", "session-1"), 30),
+        (("get", "/sys/status", "session-1"), 10),
         (("get", "/sys/ha/status", "session-1"), 30),
         (("exec", "sys/logout", "session-1"), 3),
         (("exec", "sys/login/user", None), 30),
@@ -585,6 +613,7 @@ async def test_a_probe_without_an_answer_keeps_a_live_sessions_lock(
 
     assert result["status"] == "success", result
     assert fmg.sent[mark:] == [("get", "/sys/ha/status", "session-1")]
+    assert fmg.timeouts[mark:] == [30]
     assert adom_locks.held_locks() == ["lab"]
     assert client.is_reachable is True
 
