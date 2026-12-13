@@ -31,8 +31,9 @@ class Sessions(Wire):
     """A Wire with sessions: each login opens a new one, a logout ends it.
 
     A request on an ended session is answered -11, whatever it asks. A
-    (session, url) pair in ``instead`` gets no answer (None), or the
-    (HTTP status, body) it maps to in place of FortiManager's answer. A
+    (session, url) pair in ``instead`` gets no answer (None), the error it
+    maps to, raised where requests raises its own, or the (HTTP status, body)
+    it maps to in place of FortiManager's answer. A
     request to a url in ``paused`` sets the first event and is answered once
     the second is set.
     """
@@ -41,7 +42,7 @@ class Sessions(Wire):
         super().__init__()
         self.opened = 0
         self.ended: set[str] = set()
-        self.instead: dict[tuple[str, str], tuple[int, bytes] | None] = {}
+        self.instead: dict[tuple[str, str], tuple[int, bytes] | Exception | None] = {}
         self.paused: dict[str, tuple[threading.Event, threading.Event]] = {}
         #: (method, url, session) of every request sent, in order.
         self.sent: list[tuple[str, str, str | None]] = []
@@ -67,6 +68,8 @@ class Sessions(Wire):
             page = self.instead[(sid, url)]
             if page is None:
                 raise requests.exceptions.ConnectionError("no answer")
+            if isinstance(page, Exception):
+                raise page
             return _response(request, *page, "text/html")
         elif sid in self.ended:
             code, message, _ = DENIED
@@ -215,9 +218,11 @@ async def test_the_logout_of_the_ended_session_has_a_short_timeout(
     assert fmg.timeouts[-1] == 30
 
 
-#: A probe FortiManager does not answer: the connection fails, or something
-#: in front of it answers with a page that is not JSON. The caller gets what
-#: a tool answers when a request of its own gets no answer.
+#: A probe FortiManager does not answer: the connection fails, the read times
+#: out (pyfmg raises that as a plain FMGBaseException, with the timeout as its
+#: context), or something in front of it answers with a page that is not
+#: JSON. The caller gets what a tool answers when a request of its own gets
+#: no answer.
 NO_ANSWER = pytest.mark.parametrize(
     ("answer", "told"),
     [
@@ -231,6 +236,15 @@ NO_ANSWER = pytest.mark.parametrize(
             },
         ),
         (
+            requests.exceptions.ReadTimeout("Read timed out. (read timeout=30)"),
+            {
+                "status": "error",
+                "error_code": "internal_error",
+                "message": "Response parser error: <class 'requests.exceptions.ReadTimeout'> "
+                "Read timed out. (read timeout=30)",
+            },
+        ),
+        (
             (502, b"<html><body>502 Bad Gateway</body></html>"),
             {
                 "status": "error",
@@ -240,7 +254,7 @@ NO_ANSWER = pytest.mark.parametrize(
             },
         ),
     ],
-    ids=["none", "page"],
+    ids=["none", "timeout", "page"],
 )
 
 
@@ -248,7 +262,7 @@ NO_ANSWER = pytest.mark.parametrize(
 async def test_a_probe_without_an_answer_keeps_the_session(
     fmg: Sessions,
     monkeypatch: pytest.MonkeyPatch,
-    answer: tuple[int, bytes] | None,
+    answer: tuple[int, bytes] | Exception | None,
     told: dict[str, str],
 ) -> None:
     """An ended session answers the probe with -11. No answer says only that
@@ -514,7 +528,7 @@ async def test_only_lost_locks_stop_the_version_read(
 async def test_a_probe_without_an_answer_keeps_a_live_sessions_lock(
     fmg: Sessions,
     monkeypatch: pytest.MonkeyPatch,
-    answer: tuple[int, bytes] | None,
+    answer: tuple[int, bytes] | Exception | None,
     told: dict[str, str],
 ) -> None:
     """The session is alive and the -11 a denial, but the probe gets no
