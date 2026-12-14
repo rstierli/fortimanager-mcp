@@ -75,12 +75,20 @@ async def test_a_tool_reports_it_as_one(
     }
 
 
+#: What a tool answers per mode for a -11 on a request after the connect.
+#: With a token it is the server's text for -11. With a session the client
+#: has just found the session alive (it answers GET /sys/status), so that
+#: text's expired session is ruled out and the tool quotes FortiManager.
+LATER_MINUS_11 = {
+    "session": "No permission for the resource",
+    "token": "No permission for the resource (or the session expired)",
+}
+
+
 @BOTH
-async def test_a_later_minus_11_keeps_the_server_text(
+async def test_the_text_of_a_later_minus_11(
     wire: Wire, auth: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A control: only a refused login or token quotes FortiManager. A -11 on
-    a request after the connect is answered with the server's text for it."""
     client = new_client(auth)
     await client.connect()
     wire.answers["/sys/ha/status"] = (-11, "No permission for the resource", None)
@@ -89,7 +97,25 @@ async def test_a_later_minus_11_keeps_the_server_text(
     assert result == {
         "status": "error",
         "error_code": "permission_denied",
-        "message": "No permission for the resource (or the session expired)",
+        "message": LATER_MINUS_11[auth],
+    }
+
+
+async def test_a_denial_on_a_live_session_does_not_quote_the_appliance(
+    wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The message is the text measured on 8.0.2, whatever status text came
+    with the -11."""
+    client = new_client("session")
+    await client.connect()
+    status = "No permission for the resource 198.51.100.7 marker-text " + "x" * 500
+    wire.answers["/sys/ha/status"] = (-11, status, None)
+    monkeypatch.setattr(system_tools, "get_fmg_client", lambda: client)
+    result = await system_tools.get_ha_status()
+    assert result == {
+        "status": "error",
+        "error_code": "permission_denied",
+        "message": "No permission for the resource",
     }
 
 

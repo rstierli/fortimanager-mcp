@@ -113,6 +113,17 @@ class ADOMLockError(FortiManagerMCPError):
     pass
 
 
+class LostADOMLocksError(ADOMLockError):
+    """ADOM locks that ended with the FortiManager session.
+
+    The client raises it in place of a retry when the session that held them
+    has ended. FortiManager's own lock errors, such as -20055 for a lock
+    another administrator holds, are plain :class:`ADOMLockError`.
+    """
+
+    pass
+
+
 class TaskError(FortiManagerMCPError):
     """Task execution or monitoring failed.
 
@@ -363,6 +374,7 @@ _ERROR_CATEGORY: dict[type[FortiManagerMCPError], str] = {
     PermissionError: "permission_denied",
     TimeoutError: "timeout",
     ADOMLockError: "adom_lock_error",
+    LostADOMLocksError: "adom_lock_error",
     TaskError: "task_error",
     PolicyError: "policy_error",
     PackageError: "package_error",
