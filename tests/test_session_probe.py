@@ -10,6 +10,7 @@ ADOM lock and discards its uncommitted changes. All measured on FortiManager
 
 import asyncio
 import json
+import random
 import threading
 from collections.abc import Iterator
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 import requests
 
+import fortimanager_mcp.server as server
 from fortimanager_mcp.api.client import FortiManagerClient
 from fortimanager_mcp.tools import script_tools, system_tools
 from fortimanager_mcp.utils import adom_locks
@@ -655,3 +657,246 @@ async def test_a_denial_from_the_ended_session_is_retried_on_a_newer_one(
 
     assert [r["status"] for r in results] == ["success", "success"], results
     assert ("get", "/sys/status", "session-2") not in fmg.sent[mark:]
+
+
+#: What a tool answers when the ended session held the lock of 'lab'.
+LAB_LOST = {
+    "status": "error",
+    "error_code": "adom_lock_error",
+    "message": "The FortiManager session ended, and the ADOM locks held through it ended with "
+    "it: 'lab'. Changes in these ADOMs that were not committed are gone. This request was "
+    "not sent again. A new session is logged in. Lock the ADOM again before changing it.",
+}
+HA_OK = {"status": "success", "data": {}}
+COMMIT = ("exec", "/dvmdb/adom/lab/workspace/commit")
+#: What commit_adom answers when FortiManager answers the commit OK.
+COMMITTED = {"status": "success", "message": "ADOM 'lab' changes committed successfully"}
+
+
+def lab_locked_client(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, on_demand: bool = True
+) -> FortiManagerClient:
+    """A client as the server holds it, with 'lab' locked on session-1."""
+    client = FortiManagerClient(host=HOST, connect_on_demand=on_demand, **AUTH["session"])
+    monkeypatch.setattr(system_tools, "get_fmg_client", lambda: client)
+    monkeypatch.setattr(server, "_fmg_client", client)
+    return client
+
+
+ON_DEMAND = pytest.mark.parametrize("on_demand", [True, False], ids=["on-demand", "connected"])
+
+
+@ON_DEMAND
+async def test_without_a_cancel_the_call_that_finds_the_session_ended_is_told(
+    fmg: Sessions, monkeypatch: pytest.MonkeyPatch, on_demand: bool
+) -> None:
+    """The control for the cancels below. The commit after the notice goes to
+    the new session, and the server's stop logs that session out and sends
+    no unlock."""
+    client = lab_locked_client(fmg, monkeypatch, on_demand)
+    await client.connect()
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.ended.add("session-1")
+
+    assert await system_tools.get_ha_status() == LAB_LOST
+    assert adom_locks.held_locks() == []
+
+    mark = len(fmg.sent)
+    assert await system_tools.commit_adom("lab") == {
+        "status": "success",
+        "message": "ADOM 'lab' changes committed successfully",
+    }
+    assert fmg.sent[mark:] == [(*COMMIT, "session-2")]
+
+    mark = len(fmg.sent)
+    await server._stop_fmg_client(None)
+    assert fmg.sent[mark:] == [("exec", "sys/logout", "session-2")]
+
+
+#: Where in ENDED_AND_RETRIED the call that finds the session ended is
+#: cancelled, the locks on record right after the cancel, what the next call
+#: (a commit) answers and sends, and the session the client uses from then
+#: on. A login cancelled on its way opens a session the client never uses.
+CANCEL_POINTS = pytest.mark.parametrize(
+    ("index", "held_after_cancel", "commit", "commit_sends", "session"),
+    [
+        (
+            0,
+            ["lab"],
+            LAB_LOST,
+            [
+                (*COMMIT, "session-1"),
+                ("get", "/sys/status", "session-1"),
+                ("exec", "sys/logout", "session-1"),
+                ("exec", "sys/login/user", None),
+            ],
+            "session-2",
+        ),
+        (
+            1,
+            ["lab"],
+            LAB_LOST,
+            [
+                (*COMMIT, "session-1"),
+                ("get", "/sys/status", "session-1"),
+                ("exec", "sys/logout", "session-1"),
+                ("exec", "sys/login/user", None),
+            ],
+            "session-2",
+        ),
+        (
+            2,
+            [],
+            COMMITTED,
+            [("exec", "sys/login/user", None), (*COMMIT, "session-2")],
+            "session-2",
+        ),
+        (
+            3,
+            [],
+            COMMITTED,
+            [("exec", "sys/login/user", None), (*COMMIT, "session-3")],
+            "session-3",
+        ),
+    ],
+    ids=["request", "probe", "logout", "login"],
+)
+
+
+@ON_DEMAND
+@CANCEL_POINTS
+async def test_a_call_cancelled_in_the_relogin_leaves_no_lock_of_the_ended_session(
+    fmg: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    on_demand: bool,
+    index: int,
+    held_after_cancel: list[str],
+    commit: dict[str, str],
+    commit_sends: list[tuple[str, str, str | None]],
+    session: str,
+) -> None:
+    """The call that finds the session ended is cancelled while one of its
+    requests is on the wire. It ends cancelled. In the request or the probe,
+    the session is not known to have ended yet: its lock stays on record, and
+    the next call, a commit, finds the session ended and is told. In the
+    logout or the login, the lock has left the record already and no call is
+    told: the commit goes to the new session, where FortiManager answers OK
+    and commits nothing. Either way the server's stop sends no unlock for a
+    lock the new session never took."""
+    client = lab_locked_client(fmg, monkeypatch, on_demand)
+    await client.connect()
+    assert (await system_tools.lock_adom("lab"))["status"] == "success"
+    fmg.ended.add("session-1")
+    url = ENDED_AND_RETRIED[index][1]
+    reached, release = threading.Event(), threading.Event()
+    fmg.paused[url] = (reached, release)
+    mark = len(fmg.sent)
+
+    first = asyncio.create_task(system_tools.get_ha_status())
+    assert await asyncio.to_thread(reached.wait, 5)
+    del fmg.paused[url]
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+
+    assert fmg.sent[mark:] == ENDED_AND_RETRIED[: index + 1]
+    assert adom_locks.held_locks() == held_after_cancel
+
+    mark = len(fmg.sent)
+    assert await system_tools.commit_adom("lab") == commit
+    assert fmg.sent[mark:] == commit_sends
+    assert adom_locks.held_locks() == []
+
+    mark = len(fmg.sent)
+    assert await system_tools.get_ha_status() == HA_OK
+    assert fmg.sent[mark:] == [("get", "/sys/ha/status", session)]
+
+    mark = len(fmg.sent)
+    await server._stop_fmg_client(None)
+    assert fmg.sent[mark:] == [("exec", "sys/logout", session)]
+
+
+class PausedAt(Sessions):
+    """Sessions that hold the request with index ``at`` in ``sent``.
+
+    It waits until ``release`` is set, and ``paused`` names it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.at: int | None = None
+        self.reached, self.release = threading.Event(), threading.Event()
+        self.paused_url: str | None = None
+
+    def send(
+        self, request: requests.PreparedRequest, timeout: float | None = None
+    ) -> requests.Response:
+        if len(self.sent) == self.at:
+            self.paused_url = json.loads(request.body or b"{}")["params"][0]["url"]
+            self.reached.set()
+            self.release.wait(5)
+        return super().send(request, timeout)
+
+
+async def test_random_cancels_in_the_relogin_leave_no_lock_and_send_no_unlock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seeded rounds. One to three calls find the session ended; the wire
+    holds one of the requests that follow, a call may arrive while it is
+    held, and one of the calls in flight is cancelled. Then a commit and a
+    read follow, and the server stops. In every round: nothing hangs, the
+    cancelled call ends cancelled, no lock stays on record, and the stop
+    logs out the session in use and sends no unlock."""
+    rng = random.Random(20261221)
+    for round_no in range(200):
+        adom_locks._reset()
+        fmg = PausedAt()
+        monkeypatch.setattr(
+            requests.adapters.HTTPAdapter,
+            "send",
+            lambda adapter, request, fmg=fmg, **kwargs: fmg.send(request, kwargs.get("timeout")),
+        )
+        client = lab_locked_client(fmg, monkeypatch, rng.random() < 0.5)
+        await client.connect()
+        assert (await system_tools.lock_adom("lab"))["status"] == "success"
+        fmg.ended.add("session-1")
+        mark = len(fmg.sent)
+        fmg.at = mark + rng.randrange(9)
+        calls = [
+            asyncio.create_task(system_tools.get_ha_status()) for _ in range(rng.randint(1, 3))
+        ]
+        cancelled = None
+        try:
+            for _ in range(5000):
+                if fmg.reached.is_set() or all(c.done() for c in calls):
+                    break
+                await asyncio.sleep(0.001)
+            if fmg.reached.is_set():
+                if rng.random() < 0.5:
+                    calls.append(asyncio.create_task(system_tools.get_ha_status()))
+                    for _ in range(10):
+                        await asyncio.sleep(0)
+                running = [c for c in calls if not c.done()]
+                if running:
+                    cancelled = rng.choice(running)
+                    cancelled.cancel()
+        finally:
+            fmg.release.set()
+        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
+        fmg.at = None
+        commit = await asyncio.wait_for(system_tools.commit_adom("lab"), 5)
+        after = await asyncio.wait_for(system_tools.get_ha_status(), 5)
+        stop_mark = len(fmg.sent)
+        await asyncio.wait_for(server._stop_fmg_client(None), 5)
+
+        where = f"round {round_no}: held {fmg.paused_url}, results {results}, commit {commit}"
+        for call, result in zip(calls, results, strict=True):
+            if call is cancelled:
+                assert isinstance(result, asyncio.CancelledError), where
+            else:
+                assert isinstance(result, dict), where
+        assert after == HA_OK, where
+        assert adom_locks.held_locks() == [], where
+        session = f"session-{fmg.opened}"
+        assert fmg.sent[stop_mark:] == [("exec", "sys/logout", session)], where

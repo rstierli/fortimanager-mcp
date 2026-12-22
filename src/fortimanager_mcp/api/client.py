@@ -1051,7 +1051,9 @@ class FortiManagerClient:
         An ADOM lock belongs to the session (measured on 8.0.2), so the locks
         recorded as held ended with it. They leave the held-locks list, and
         LostADOMLocksError names them in place of the retry, which may have
-        needed a lock. It does so also when the new login fails.
+        needed a lock. It does so also when the new login fails. When this
+        call is cancelled in the logout or the login, the locks have left the
+        list all the same, and no call is told of them.
         """
         async with self._reconnect_lock:
             if self._reconnect_generation != generation:
@@ -1064,6 +1066,12 @@ class FortiManagerClient:
             # session that is being ended.
             self._connected = False
             self._fmg = None
+            # Taken off the record before the logout. A call cancelled in the
+            # logout or the login must not leave a lock of the ended session
+            # there, for the server's stop to unlock from the new session.
+            lost = held_locks()
+            for adom in lost:
+                record_unlock(adom)
             if old is not None:
                 logger.warning(
                     "FortiManager session ended (-11 to GET /sys/status); "
@@ -1072,9 +1080,6 @@ class FortiManagerClient:
                 # The client can use nothing of an ended session any more: every
                 # request on it answers -11.
                 await self._logout(old)
-            lost = held_locks()
-            for adom in lost:
-                record_unlock(adom)
             try:
                 await self.connect()
             except Exception as e:
