@@ -751,6 +751,9 @@ class TestValidatePackageName:
             "package name",  # Space within a segment
             "Corporate Office/Branch Policy",  # Spaces in a folder path
             "a" + " " * 33 + "c",  # Max-length segment (35 chars) with spaces
+            "pkg.test",  # Dot within a segment
+            "Default Policy Template - 7.6.8",  # Version number
+            "v7.6/Branch 7.6.8",  # Dots in a folder path
         ],
     )
     def test_valid_package_names(self, name):
@@ -761,7 +764,14 @@ class TestValidatePackageName:
         "name",
         [
             "",
-            "pkg.test",  # Dot
+            ".",  # Dot segment
+            "..",  # Parent segment
+            "...",  # Dots only
+            ".hidden",  # Leading dot
+            "pkg.",  # Trailing dot
+            "Corporate/./Branch",  # Dot segment in a path
+            "../Corporate",  # Path traversal at the start
+            "Corporate/..",  # Path traversal at the end
             "a" * 36,  # Too long (>35)
             "/Branch-Policy",  # Leading slash
             "Corporate/",  # Trailing slash

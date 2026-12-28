@@ -449,11 +449,11 @@ OBJECT_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.:() -]{1,79}\Z")
 # folder path (e.g. "Corporate/Branch Policy"), so "/" is allowed as a
 # segment separator up to 10 levels deep. FortiManager package/folder names
 # routinely contain spaces, so each segment may use alphanumeric, underscore,
-# hyphen, or interior spaces -- but must start and end with a non-space
-# character, so a lone/leading/trailing space can't create an ambiguous
-# segment. Segments stay dot-free, so "..", "//", and leading/trailing
-# slashes are rejected.
-_PACKAGE_SEGMENT = r"[a-zA-Z0-9_-](?:[a-zA-Z0-9_ -]{0,33}[a-zA-Z0-9_-])?"
+# hyphen, or interior spaces and dots ("Branch Policy - 7.6.8") -- but must
+# start and end with neither, so a lone/leading/trailing space can't create
+# an ambiguous segment, and no segment can be "." or "..". "//" and
+# leading/trailing slashes are rejected.
+_PACKAGE_SEGMENT = r"[a-zA-Z0-9_-](?:[a-zA-Z0-9_. -]{0,33}[a-zA-Z0-9_-])?"
 PACKAGE_NAME_PATTERN = re.compile(rf"^{_PACKAGE_SEGMENT}(?:/{_PACKAGE_SEGMENT}){{0,9}}\Z")
 
 # Policy name pattern: alphanumeric, underscore, hyphen, dot, space, parens,
@@ -868,9 +868,9 @@ def validate_package_name(name: str) -> str:
     """Validate policy package name format.
 
     Accepts folder-qualified names (e.g. "Corporate/Branch Policy") for
-    packages nested inside a policy package folder. Spaces are allowed
-    within a segment (FortiManager package/folder names commonly contain
-    them) but not at the start/end of a segment.
+    packages nested inside a policy package folder. Spaces and dots are
+    allowed within a segment (FortiManager package/folder names commonly
+    contain them) but not at the start/end of a segment.
 
     Args:
         name: Package name to validate
@@ -890,7 +890,7 @@ def validate_package_name(name: str) -> str:
         raise ValidationError(
             f"Invalid package name '{name}'. "
             "Must be 1-35 characters per segment: alphanumeric, underscore, "
-            "hyphen, or spaces (not at the start/end of a segment). "
+            "hyphen, or spaces and dots (not at the start/end of a segment). "
             "Folder-nested packages may use '/' to separate up to 10 path "
             "segments (e.g. 'Corporate/Branch Policy')."
         )
